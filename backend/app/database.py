@@ -68,7 +68,12 @@ def get_session(engine: Annotated[Engine, Depends(get_engine)]) -> Iterator[Sess
 def database_is_available(engine: Engine) -> bool:
     try:
         with engine.connect() as connection:
-            connection.execute(text("SELECT 1"))
+            statement = (
+                text("SELECT name FROM sqlite_master LIMIT 1")
+                if engine.dialect.name == "sqlite"
+                else text("SELECT 1")
+            )
+            connection.execute(statement)
         return True
     except (SQLAlchemyError, OSError):
         return False
