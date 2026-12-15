@@ -52,3 +52,7 @@ Only variables prefixed with `VITE_` are exposed to browser code. Do not put sec
 - `.github/workflows/`: reserved for future CI workflows
 
 See [the project overview](docs/project-overview.md) for the current scope.
+
+## UI foundation
+
+The frontend uses Tailwind CSS v4 and is configured for shadcn/ui components and the free React Bits registry. Read the [DataPilot design system](docs/design-system.md) before building screens. The [design integration guide](docs/design-integrations.md) records the current 21st.dev, MotionSites, React Bits, and shadcn setup and the authentication steps that remain.
