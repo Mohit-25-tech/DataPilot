@@ -6,8 +6,8 @@ from pydantic import BaseModel
 
 
 class DatabaseHealth(BaseModel):
-    status: Literal["connected"]
-    database_type: str
+    status: Literal["connected", "unavailable"]
+    database_type: str | None
     available: bool
 
 
