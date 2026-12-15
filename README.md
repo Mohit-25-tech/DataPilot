@@ -1,0 +1,54 @@
+# DataPilot
+
+DataPilot is a guardrailed agentic analytics platform. This repository currently contains the Phase 0 development scaffold: a FastAPI health endpoint and a React landing page.
+
+## Requirements
+
+- Git
+- Python 3.12 or newer
+- Node.js 22 LTS and npm
+
+The commands below use PowerShell on Windows. Replace `py -3.13` with your installed Python 3.12+ launcher version if needed.
+
+## Backend
+
+```powershell
+cd backend
+py -3.13 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e '.[dev]'
+Copy-Item .env.example .env
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
+```
+
+The API is available at <http://127.0.0.1:8000> and `GET /health` returns `{"status":"ok"}`. The copied `.env` is optional for the default setup and is ignored by Git.
+
+In a second PowerShell window, run the checks from `backend`:
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest
+.\.venv\Scripts\python.exe -m ruff check .
+.\.venv\Scripts\python.exe -m ruff format --check .
+```
+
+## Frontend
+
+```powershell
+cd frontend
+npm ci
+Copy-Item .env.example .env
+npm run dev
+```
+
+Open the URL printed by Vite, normally <http://localhost:5173>. The frontend runs independently of the backend. To check its production build, run `npm run build` from `frontend`.
+
+Only variables prefixed with `VITE_` are exposed to browser code. Do not put secrets in frontend environment files.
+
+## Project layout
+
+- `backend/`: FastAPI application, settings, and tests
+- `frontend/`: React and TypeScript application
+- `docs/`: project overview
+- `infrastructure/`: future infrastructure documentation
+- `.github/workflows/`: reserved for future CI workflows
+
+See [the project overview](docs/project-overview.md) for the current scope.

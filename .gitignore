@@ -1,0 +1,28 @@
+# Local configuration
+.env
+.env.*
+!.env.example
+!**/.env.example
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+pytest-cache-files-*/
+.ruff_cache/
+.tmp/
+*.egg-info/
+dist/
+build/
+
+# Node and Vite
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+
+# Editor and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
