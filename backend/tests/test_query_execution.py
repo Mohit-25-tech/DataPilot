@@ -1,4 +1,5 @@
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -158,3 +159,54 @@ def test_authorizer_blocks_write_if_ast_validation_is_bypassed(database, monkeyp
         service(database).execute("DELETE FROM metric", request_id="authorizer")
     with database[1].connect() as connection:
         assert connection.scalar(text("SELECT COUNT(*) FROM metric")) == 30
+
+
+@pytest.mark.parametrize(
+    "sql,policy_changes",
+    [
+        ("SELECT note FROM metric", {"denied_columns": frozenset({"metric.note"})}),
+        ("SELECT id FROM metric", {"denied_tables": frozenset({"metric"})}),
+    ],
+)
+def test_authorizer_enforces_access_if_ast_validation_is_bypassed(
+    database, monkeypatch, sql, policy_changes
+):
+    def broken_validator(_self, _sql, *, request_id):
+        return ValidationResult(
+            request_id=request_id,
+            allowed=True,
+            policy_version="test",
+            dialect="sqlite",
+            violations=[],
+            validation_latency_ms=0,
+        )
+
+    monkeypatch.setattr(SqlValidator, "validate", broken_validator)
+    with pytest.raises(ExecutionFailure) as caught:
+        service(database, **policy_changes).execute(sql, request_id="authorizer-access")
+    assert caught.value.code == "EXECUTION_FAILED"
+
+
+def test_timeout_callback_is_cleared_after_interruption(database, monkeypatch):
+    import app.query_execution as module
+
+    events = []
+    original_connect = sqlite3.connect
+
+    class TrackingConnection(sqlite3.Connection):
+        def set_progress_handler(self, callback, instructions):
+            events.append((callback is None, instructions))
+            return super().set_progress_handler(callback, instructions)
+
+    def tracked_connect(*args, **kwargs):
+        return original_connect(*args, **kwargs, factory=TrackingConnection)
+
+    monkeypatch.setattr(module.sqlite3, "connect", tracked_connect)
+    with pytest.raises(ExecutionFailure) as caught:
+        service(database, timeout_seconds=0.000001).execute(
+            "SELECT COUNT(*) FROM metric a CROSS JOIN metric b CROSS JOIN metric c",
+            request_id="cleanup",
+        )
+    assert caught.value.code == "QUERY_TIMEOUT"
+    assert events[0] == (False, 100)
+    assert events[-1] == (True, 0)
