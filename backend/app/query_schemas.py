@@ -15,13 +15,10 @@ class QueryGenerationRequest(BaseModel):
     @field_validator("question", mode="before")
     @classmethod
     def strip_question(cls, value: object) -> object:
-        return value.strip() if isinstance(value, str) else value
-
-    @field_validator("question")
-    @classmethod
-    def reject_controls(cls, value: str) -> str:
-        if any(ord(char) < 32 or ord(char) == 127 for char in value):
-            raise ValueError("Question contains an invalid control character")
+        if isinstance(value, str):
+            if any(ord(char) < 32 or ord(char) == 127 for char in value):
+                raise ValueError("Question contains an invalid control character")
+            return value.strip()
         return value
 
 
