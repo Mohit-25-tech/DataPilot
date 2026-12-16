@@ -130,6 +130,36 @@ def test_access_policy_applies_in_nested_scopes_and_wildcards(schema):
     assert code(validator, "SELECT id FROM parent") is None
 
 
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT p.name FROM parent p JOIN child c ON p.secret=c.parent_id",
+        "SELECT COUNT(*) FROM parent GROUP BY secret",
+        "SELECT id FROM parent ORDER BY secret",
+        "SELECT COUNT(*) FROM parent GROUP BY id HAVING MAX(secret)='x'",
+        "SELECT p.* FROM parent p",
+        "SELECT name FROM parent WHERE id IN (SELECT id FROM hidden)",
+    ],
+)
+def test_restrictions_cover_query_clauses(schema, sql):
+    policy = SqlPolicy(
+        allowed_tables=frozenset({"parent", "child"}),
+        denied_columns=frozenset({"parent.secret"}),
+    )
+    assert code(SqlValidator(schema, policy), sql) in {
+        "RESTRICTED_COLUMN",
+        "RESTRICTED_TABLE",
+    }
+
+
+def test_sqlite_internal_tables_are_not_approved(schema):
+    policy = SqlPolicy(allowed_tables=frozenset({"parent", "sqlite_master"}))
+    assert (
+        code(SqlValidator(schema, policy), "SELECT name FROM sqlite_master")
+        == "UNKNOWN_TABLE"
+    )
+
+
 def test_allowed_column_list_is_enforced(schema):
     policy = SqlPolicy(
         allowed_tables=frozenset({"parent"}),
