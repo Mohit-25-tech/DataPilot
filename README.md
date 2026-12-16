@@ -1,6 +1,6 @@
 # DataPilot
 
-DataPilot is a guardrailed agentic analytics platform. The repository contains a read-only SQLite schema discovery API, a natural language to SQL drafting API, and a React landing page.
+DataPilot is a guardrailed agentic analytics platform. The repository contains SQLite schema discovery, SQL drafting, guarded analytics APIs, and a React landing page.
 
 ## Requirements
 
@@ -24,6 +24,8 @@ Copy-Item .env.example .env
 The API is available at <http://127.0.0.1:8000>. `GET /health` returns `{"status":"ok"}`; database discovery is under `/api/v1/database`. The copied `.env` is optional for the default setup and is ignored by Git. The official Chinook database is downloaded once into the ignored `backend/data` directory. See the [database architecture and API guide](docs/database-architecture.md).
 
 To use `POST /api/v1/query/generate`, set `GEMINI_API_KEY` and `LLM_MODEL` in `backend/.env`. Choose a Gemini model currently available to your account. The endpoint drafts SQL from the live schema and never executes it. The app and database endpoints work without these settings. See the [Text to SQL architecture and verification guide](docs/text-to-sql-architecture.md) for the request format, errors, tests, and manual live check.
+
+Phase 3 adds `POST /api/v1/query/validate` for SQL policy checks and `POST /api/v1/query/ask` for generation followed by guarded, read-only execution. Copying `backend/.env.example` supplies a selected Chinook table allowlist; without `SQL_ALLOWED_TABLES`, execution policy denies all tables. `/validate` works without Gemini credentials. `/ask` needs the same Gemini settings as `/generate`. Review the [SQL security architecture and verification guide](docs/security-architecture.md) before approving other tables or columns. This is a development policy foundation, not production authentication or tenant isolation.
 
 In a second PowerShell window, run the checks from `backend`:
 
