@@ -30,6 +30,9 @@ class Settings(BaseSettings):
     sql_max_length: int = Field(
         default=10000, ge=100, le=100000, validation_alias="SQL_MAX_LENGTH"
     )
+    sql_max_ast_nodes: int = Field(
+        default=1000, ge=100, le=10000, validation_alias="SQL_MAX_AST_NODES"
+    )
     query_max_rows: int = Field(
         default=1000, ge=1, le=10000, validation_alias="QUERY_MAX_ROWS"
     )
