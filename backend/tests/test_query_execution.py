@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -73,6 +74,20 @@ def test_size_limit_aborts_without_leaking_rows(database):
     assert caught.value.code == "RESULT_LIMIT_EXCEEDED"
     with database[1].begin() as connection:
         connection.execute(text("UPDATE metric SET note='still writable' WHERE id=1"))
+
+
+def test_result_envelope_counts_toward_size_limit(database):
+    with pytest.raises(ExecutionFailure) as caught:
+        service(database, max_result_bytes=32).execute(
+            "SELECT 1", request_id="envelope"
+        )
+    assert caught.value.code == "RESULT_LIMIT_EXCEEDED"
+
+    _, rows, _ = service(database, max_result_bytes=180, max_rows=3).execute(
+        "SELECT id FROM metric ORDER BY id", request_id="within-limit"
+    )
+    serialized = json.dumps(rows.model_dump(mode="json"), ensure_ascii=False)
+    assert len(serialized.encode("utf-8")) <= 180
 
 
 def test_null_and_binary_results_are_json_safe(database):
