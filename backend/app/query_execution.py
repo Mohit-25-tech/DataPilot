@@ -146,8 +146,14 @@ class QueryExecutionService:
                         columns = list(cursor.keys())
                         rows = []
                         size = len(json.dumps(columns).encode("utf-8"))
-                        batch = cursor.fetchmany(policy.max_rows + 1)
-                        for record in batch[: policy.max_rows]:
+                        truncated = False
+                        for index in range(policy.max_rows + 1):
+                            record = cursor.fetchone()
+                            if record is None:
+                                break
+                            if index == policy.max_rows:
+                                truncated = True
+                                break
                             row = [_json_value(value) for value in record]
                             size += len(
                                 json.dumps(row, ensure_ascii=False).encode("utf-8")
@@ -158,7 +164,6 @@ class QueryExecutionService:
                                     "Serialized result exceeds the size limit",
                                 )
                             rows.append(row)
-                        truncated = len(batch) > policy.max_rows
                     finally:
                         cursor.close()
                 finally:
