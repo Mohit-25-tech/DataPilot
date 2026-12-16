@@ -3,7 +3,7 @@
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import JSONResponse
 
-from app.analytics_service import SchemaUnavailable, get_analytics_service
+from app.analytics_service import SchemaUnavailable, get_analytics_service, validate_sql
 from app.llm import GenerationFailure
 from app.query_execution import ExecutionFailure
 from app.query_schemas import QueryGenerationRequest, QueryGenerationResponse
@@ -48,7 +48,7 @@ async def generate_query(request: QueryGenerationRequest) -> QueryGenerationResp
 @router.post("/validate", response_model=ValidationResult)
 async def validate_query(request: SqlValidationRequest) -> ValidationResult:
     try:
-        return await get_analytics_service().validate_sql(request.sql)
+        return await validate_sql(request.sql)
     except GenerationFailure as exc:
         raise _generation_error(exc) from exc
     except SchemaUnavailable as exc:
