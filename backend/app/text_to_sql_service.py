@@ -62,18 +62,24 @@ class TextToSqlService:
             )
         except GenerationFailure as exc:
             logger.warning(
-                "query_generation_failed request_id=%s category=%s model=%s",
+                "query_generation_failed request_id=%s category=%s "
+                "model=%s latency_ms=%s",
                 request_id,
                 exc.category,
                 self.provider.model,
+                round((perf_counter() - started) * 1000, 2),
             )
             raise
         logger.info(
-            "query_generation_completed request_id=%s status=%s model=%s latency_ms=%s",
+            "query_generation_completed request_id=%s status=%s model=%s latency_ms=%s "
+            "input_tokens=%s output_tokens=%s total_tokens=%s",
             request_id,
             response.status,
             response.model,
             response.latency_ms,
+            response.usage.input_tokens if response.usage else None,
+            response.usage.output_tokens if response.usage else None,
+            response.usage.total_tokens if response.usage else None,
         )
         return response
 
