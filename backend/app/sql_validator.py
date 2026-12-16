@@ -174,6 +174,7 @@ class SqlValidator:
                 if function_name not in self.policy.supported_functions | {
                     "CAST",
                     "CASE",
+                    "EXISTS",
                     "IF",
                     "TIME_TO_STR",
                     "TS_OR_DS_TO_TIMESTAMP",
