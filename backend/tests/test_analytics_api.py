@@ -138,3 +138,13 @@ def test_validate_api_and_input_limits(monkeypatch):
     assert (
         client.post("/api/v1/query/validate", content=b"x" * 100000).status_code == 413
     )
+
+
+def test_question_controls_are_rejected_before_trimming():
+    client = TestClient(app)
+    for question in ("\x1cCount rows", "Count rows\x1c", "\tCount rows"):
+        for endpoint in ("generate", "ask"):
+            response = client.post(
+                f"/api/v1/query/{endpoint}", json={"question": question}
+            )
+            assert response.status_code == 422
