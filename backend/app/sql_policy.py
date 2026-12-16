@@ -74,7 +74,7 @@ def policy_for_schema(schema: SchemaResponse, config: Settings = settings) -> Sq
     )
     configured = _items(config.sql_allowed_tables)
     return SqlPolicy(
-        allowed_tables=discovered & configured if configured else discovered,
+        allowed_tables=discovered & configured,
         denied_tables=_items(config.sql_denied_tables),
         allowed_columns=_items(config.sql_allowed_columns),
         denied_columns=_items(config.sql_denied_columns),
