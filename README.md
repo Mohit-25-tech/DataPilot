@@ -1,6 +1,6 @@
 # DataPilot
 
-DataPilot is a guardrailed agentic analytics platform. The repository contains the development scaffold, a read-only SQLite schema discovery API, and a React landing page.
+DataPilot is a guardrailed agentic analytics platform. The repository contains a read-only SQLite schema discovery API, a natural language to SQL drafting API, and a React landing page.
 
 ## Requirements
 
@@ -22,6 +22,8 @@ Copy-Item .env.example .env
 ```
 
 The API is available at <http://127.0.0.1:8000>. `GET /health` returns `{"status":"ok"}`; database discovery is under `/api/v1/database`. The copied `.env` is optional for the default setup and is ignored by Git. The official Chinook database is downloaded once into the ignored `backend/data` directory. See the [database architecture and API guide](docs/database-architecture.md).
+
+To use `POST /api/v1/query/generate`, set `GEMINI_API_KEY` and `LLM_MODEL` in `backend/.env`. Choose a Gemini model currently available to your account. The endpoint drafts SQL from the live schema and never executes it. The app and database endpoints work without these settings. See the [Text to SQL architecture and verification guide](docs/text-to-sql-architecture.md) for the request format, errors, tests, and manual live check.
 
 In a second PowerShell window, run the checks from `backend`:
 
