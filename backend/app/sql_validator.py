@@ -165,6 +165,8 @@ class SqlValidator:
                 "FORBIDDEN_OPERATION", "Only read-only SELECT queries are allowed"
             )
         for node in tree.walk():
+            if isinstance(node, exp.Select) and not node.expressions:
+                return _violation("INVALID_SQL", "SELECT must contain a projection")
             if isinstance(node, exp.Func):
                 function_name = (
                     node.name.upper()
