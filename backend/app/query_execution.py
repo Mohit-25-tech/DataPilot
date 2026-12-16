@@ -145,7 +145,22 @@ class QueryExecutionService:
                     try:
                         columns = list(cursor.keys())
                         rows = []
-                        size = len(json.dumps(columns).encode("utf-8"))
+                        size = len(
+                            json.dumps(
+                                {
+                                    "columns": columns,
+                                    "rows": [],
+                                    "returned_row_count": policy.max_rows,
+                                    "truncated": False,
+                                },
+                                ensure_ascii=False,
+                            ).encode("utf-8")
+                        )
+                        if size > policy.max_result_bytes:
+                            raise ExecutionFailure(
+                                "RESULT_LIMIT_EXCEEDED",
+                                "Serialized result exceeds the size limit",
+                            )
                         truncated = False
                         for index in range(policy.max_rows + 1):
                             record = cursor.fetchone()
@@ -157,7 +172,7 @@ class QueryExecutionService:
                             row = [_json_value(value) for value in record]
                             size += len(
                                 json.dumps(row, ensure_ascii=False).encode("utf-8")
-                            )
+                            ) + (2 if rows else 0)
                             if size > policy.max_result_bytes:
                                 raise ExecutionFailure(
                                     "RESULT_LIMIT_EXCEEDED",
