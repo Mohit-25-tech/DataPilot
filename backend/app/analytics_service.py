@@ -25,6 +25,22 @@ class SchemaUnavailable(Exception):
     pass
 
 
+async def validate_sql_with_loader(
+    sql: str, schema_loader: Callable[[], SchemaResponse]
+) -> ValidationResult:
+    try:
+        schema = await asyncio.to_thread(schema_loader)
+    except (DatabaseConfigurationError, SQLAlchemyError, OSError, ImportError) as exc:
+        raise SchemaUnavailable("Database schema is unavailable") from exc
+    return SqlValidator(schema, policy_for_schema(schema)).validate(sql)
+
+
+async def validate_sql(sql: str) -> ValidationResult:
+    return await validate_sql_with_loader(
+        sql, lambda: SchemaService(get_engine()).schema()
+    )
+
+
 class AnalyticsService:
     def __init__(
         self,
@@ -37,16 +53,7 @@ class AnalyticsService:
         self.schema_loader = schema_loader
 
     async def validate_sql(self, sql: str) -> ValidationResult:
-        try:
-            schema = await asyncio.to_thread(self.schema_loader)
-        except (
-            DatabaseConfigurationError,
-            SQLAlchemyError,
-            OSError,
-            ImportError,
-        ) as exc:
-            raise SchemaUnavailable("Database schema is unavailable") from exc
-        return SqlValidator(schema, policy_for_schema(schema)).validate(sql)
+        return await validate_sql_with_loader(sql, self.schema_loader)
 
     async def ask(self, request: QueryGenerationRequest) -> AnalyticsResponse:
         started = perf_counter()
