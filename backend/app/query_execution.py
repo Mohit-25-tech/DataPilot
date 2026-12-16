@@ -193,18 +193,30 @@ class QueryExecutionService:
             )
             raise
         except (SQLAlchemyError, sqlite3.Error, OSError) as exc:
-            code = "QUERY_TIMEOUT" if timed_out else "EXECUTION_FAILED"
+            sqlite_error = getattr(exc, "orig", exc)
+            too_big = (
+                isinstance(sqlite_error, sqlite3.Error)
+                and getattr(sqlite_error, "sqlite_errorcode", None)
+                == sqlite3.SQLITE_TOOBIG
+            )
+            code = (
+                "QUERY_TIMEOUT"
+                if timed_out
+                else "RESULT_LIMIT_EXCEEDED"
+                if too_big
+                else "EXECUTION_FAILED"
+            )
             logger.warning(
                 "query_execution_failed request_id=%s code=%s latency_ms=%s",
                 request_id,
                 code,
                 round((perf_counter() - started) * 1000, 2),
             )
-            message = (
-                "Query exceeded the time limit"
-                if timed_out
-                else "Read-only query failed"
-            )
+            message = {
+                "QUERY_TIMEOUT": "Query exceeded the time limit",
+                "RESULT_LIMIT_EXCEEDED": "Result exceeds the size limit",
+                "EXECUTION_FAILED": "Read-only query failed",
+            }[code]
             raise ExecutionFailure(code, message) from exc
         finally:
             engine.dispose()
