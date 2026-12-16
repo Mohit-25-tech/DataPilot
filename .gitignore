@@ -16,6 +16,14 @@ pytest-cache-files-*/
 dist/
 build/
 
+# Local SQLite databases and sidecar files
+*.sqlite
+*.sqlite3
+*.db
+*-journal
+*-wal
+*-shm
+
 # Node and Vite
 node_modules/
 frontend/dist/

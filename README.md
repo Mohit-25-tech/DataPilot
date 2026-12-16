@@ -1,6 +1,6 @@
 # DataPilot
 
-DataPilot is a guardrailed agentic analytics platform. This repository currently contains the Phase 0 development scaffold: a FastAPI health endpoint and a React landing page.
+DataPilot is a guardrailed agentic analytics platform. The repository contains the development scaffold, a read-only SQLite schema discovery API, and a React landing page.
 
 ## Requirements
 
@@ -16,11 +16,12 @@ The commands below use PowerShell on Windows. Replace `py -3.13` with your insta
 cd backend
 py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -e '.[dev]'
+.\.venv\Scripts\python.exe scripts/setup_database.py
 Copy-Item .env.example .env
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --reload
 ```
 
-The API is available at <http://127.0.0.1:8000> and `GET /health` returns `{"status":"ok"}`. The copied `.env` is optional for the default setup and is ignored by Git.
+The API is available at <http://127.0.0.1:8000>. `GET /health` returns `{"status":"ok"}`; database discovery is under `/api/v1/database`. The copied `.env` is optional for the default setup and is ignored by Git. The official Chinook database is downloaded once into the ignored `backend/data` directory. See the [database architecture and API guide](docs/database-architecture.md).
 
 In a second PowerShell window, run the checks from `backend`:
 
