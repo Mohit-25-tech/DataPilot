@@ -122,11 +122,10 @@ def test_cannot_answer_never_calls_executor():
 
 
 def test_validate_api_and_input_limits(monkeypatch):
-    class FakeService:
-        async def validate_sql(self, _sql):
-            return validation(False)
+    async def fake_validate(_sql):
+        return validation(False)
 
-    monkeypatch.setattr(query_api, "get_analytics_service", FakeService)
+    monkeypatch.setattr(query_api, "validate_sql", fake_validate)
     client = TestClient(app)
     response = client.post("/api/v1/query/validate", json={"sql": "DELETE FROM metric"})
     assert response.status_code == 200
