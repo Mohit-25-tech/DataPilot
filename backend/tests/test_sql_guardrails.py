@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 from sqlalchemy import Engine, text
 
+from app.core.config import Settings
 from app.database import create_database_engine
 from app.schema_service import SchemaService
 from app.sql_policy import SqlPolicy, policy_for_schema
@@ -30,6 +31,12 @@ def code(validator: SqlValidator, sql: str) -> str | None:
     return None if result.allowed else result.violations[0].code
 
 
+def approved_policy(schema) -> SqlPolicy:
+    return SqlPolicy(
+        allowed_tables=frozenset(table.name.casefold() for table in schema.tables)
+    )
+
+
 @pytest.mark.parametrize(
     "sql",
     [
@@ -47,7 +54,7 @@ def code(validator: SqlValidator, sql: str) -> str | None:
     ],
 )
 def test_supported_analytics(schema, sql):
-    assert code(SqlValidator(schema, policy_for_schema(schema)), sql) is None
+    assert code(SqlValidator(schema, approved_policy(schema)), sql) is None
 
 
 @pytest.mark.parametrize(
@@ -77,7 +84,16 @@ def test_supported_analytics(schema, sql):
     ],
 )
 def test_rejected_sql(schema, sql, expected):
-    assert code(SqlValidator(schema, policy_for_schema(schema)), sql) == expected
+    assert code(SqlValidator(schema, approved_policy(schema)), sql) == expected
+
+
+def test_default_policy_denies_unapproved_tables(schema):
+    config = Settings(_env_file=None, SQL_ALLOWED_TABLES="")
+    policy = policy_for_schema(schema, config)
+    assert (
+        code(SqlValidator(schema, policy), "SELECT name FROM parent")
+        == "RESTRICTED_TABLE"
+    )
 
 
 def test_access_policy_applies_in_nested_scopes_and_wildcards(schema):
