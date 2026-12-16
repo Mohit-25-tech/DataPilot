@@ -96,6 +96,12 @@ def test_default_policy_denies_unapproved_tables(schema):
     )
 
 
+def test_ast_complexity_budget(schema):
+    policy = SqlPolicy(allowed_tables=frozenset({"parent"}), max_ast_nodes=10)
+    sql = "SELECT id FROM parent WHERE id IN (1,2,3,4,5,6,7,8,9,10)"
+    assert code(SqlValidator(schema, policy), sql) == "QUERY_TOO_COMPLEX"
+
+
 def test_access_policy_applies_in_nested_scopes_and_wildcards(schema):
     policy = SqlPolicy(
         allowed_tables=frozenset({"parent", "child"}),
