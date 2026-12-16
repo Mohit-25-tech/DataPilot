@@ -91,6 +91,19 @@ def test_result_envelope_counts_toward_size_limit(database):
     assert len(serialized.encode("utf-8")) <= 180
 
 
+def test_single_oversized_value_is_a_result_limit_failure(database):
+    with database[1].begin() as connection:
+        connection.execute(
+            text("INSERT INTO metric (note) VALUES (:value)"),
+            {"value": b"x" * 500},
+        )
+    with pytest.raises(ExecutionFailure) as caught:
+        service(database, max_result_bytes=120).execute(
+            "SELECT note FROM metric WHERE id=31", request_id="large-value"
+        )
+    assert caught.value.code == "RESULT_LIMIT_EXCEEDED"
+
+
 def test_null_and_binary_results_are_json_safe(database):
     with database[1].begin() as connection:
         connection.execute(text("INSERT INTO metric (note) VALUES (NULL)"))
