@@ -164,16 +164,28 @@ class QueryExecutionService:
                 finally:
                     raw.set_progress_handler(None, 0)
                     raw.set_authorizer(None)
-        except ExecutionFailure:
+        except ExecutionFailure as exc:
+            logger.warning(
+                "query_execution_failed request_id=%s code=%s latency_ms=%s",
+                request_id,
+                exc.code,
+                round((perf_counter() - started) * 1000, 2),
+            )
             raise
         except (SQLAlchemyError, sqlite3.Error, OSError) as exc:
-            if timed_out:
-                raise ExecutionFailure(
-                    "QUERY_TIMEOUT", "Query exceeded the time limit"
-                ) from exc
-            raise ExecutionFailure(
-                "EXECUTION_FAILED", "Read-only query failed"
-            ) from exc
+            code = "QUERY_TIMEOUT" if timed_out else "EXECUTION_FAILED"
+            logger.warning(
+                "query_execution_failed request_id=%s code=%s latency_ms=%s",
+                request_id,
+                code,
+                round((perf_counter() - started) * 1000, 2),
+            )
+            message = (
+                "Query exceeded the time limit"
+                if timed_out
+                else "Read-only query failed"
+            )
+            raise ExecutionFailure(code, message) from exc
         finally:
             engine.dispose()
         elapsed_ms = round((perf_counter() - started) * 1000, 2)
