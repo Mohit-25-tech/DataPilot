@@ -75,6 +75,18 @@ def test_size_limit_aborts_without_leaking_rows(database):
         connection.execute(text("UPDATE metric SET note='still writable' WHERE id=1"))
 
 
+def test_null_and_binary_results_are_json_safe(database):
+    with database[1].begin() as connection:
+        connection.execute(text("INSERT INTO metric (note) VALUES (NULL)"))
+        connection.execute(
+            text("INSERT INTO metric (note) VALUES (:blob)"), {"blob": b"\x00\xff"}
+        )
+    _, rows, _ = service(database).execute(
+        "SELECT note FROM metric WHERE id > 30 ORDER BY id", request_id="binary"
+    )
+    assert rows.rows == [[None], [{"base64": "AP8="}]]
+
+
 def test_timeout_interrupts_database_work(database):
     executor = service(database, timeout_seconds=0.000001)
     with pytest.raises(ExecutionFailure) as caught:
