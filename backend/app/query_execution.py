@@ -68,7 +68,17 @@ class QueryExecutionService:
     def execute(
         self, sql: str, *, request_id: str
     ) -> tuple[ValidationResult, QueryRows, float]:
-        schema: SchemaResponse = self.schema_loader()
+        try:
+            schema: SchemaResponse = self.schema_loader()
+        except (
+            DatabaseConfigurationError,
+            SQLAlchemyError,
+            OSError,
+            ImportError,
+        ) as exc:
+            raise ExecutionFailure(
+                "DATABASE_UNAVAILABLE", "Database unavailable"
+            ) from exc
         policy = self.policy_factory(schema)
         validation = SqlValidator(schema, policy).validate(sql, request_id=request_id)
         if not validation.allowed:
