@@ -11,7 +11,7 @@ from decimal import Decimal
 from pathlib import Path
 from time import perf_counter
 
-from sqlalchemy import create_engine
+from sqlalchemy import Engine, create_engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import NullPool
 
@@ -34,6 +34,27 @@ class ExecutionFailure(Exception):
     def __init__(self, code: str, message: str) -> None:
         self.code = code
         super().__init__(message)
+
+
+def create_readonly_engine(database_url: str) -> Engine:
+    try:
+        url = resolve_database_url(database_url)
+    except DatabaseConfigurationError as exc:
+        raise ExecutionFailure("DATABASE_UNAVAILABLE", "Database unavailable") from exc
+    if (
+        url.get_backend_name() != "sqlite"
+        or not url.database
+        or url.database == ":memory:"
+    ):
+        raise ExecutionFailure(
+            "UNSUPPORTED_DIALECT", "Secure execution requires a SQLite file"
+        )
+    uri = Path(url.database).as_uri() + "?mode=ro"
+    return create_engine(
+        "sqlite://",
+        creator=lambda: sqlite3.connect(uri, uri=True, check_same_thread=False),
+        poolclass=NullPool,
+    )
 
 
 def _json_value(value: object) -> object:
@@ -83,26 +104,7 @@ class QueryExecutionService:
         validation = SqlValidator(schema, policy).validate(sql, request_id=request_id)
         if not validation.allowed:
             raise GuardrailRejected(validation)
-        try:
-            url = resolve_database_url(self.database_url)
-        except DatabaseConfigurationError as exc:
-            raise ExecutionFailure(
-                "DATABASE_UNAVAILABLE", "Database unavailable"
-            ) from exc
-        if (
-            url.get_backend_name() != "sqlite"
-            or not url.database
-            or url.database == ":memory:"
-        ):
-            raise ExecutionFailure(
-                "UNSUPPORTED_DIALECT", "Secure execution requires a SQLite file"
-            )
-        uri = Path(url.database).as_uri() + "?mode=ro"
-        engine = create_engine(
-            "sqlite://",
-            creator=lambda: sqlite3.connect(uri, uri=True, check_same_thread=False),
-            poolclass=NullPool,
-        )
+        engine = create_readonly_engine(self.database_url)
         started = perf_counter()
         timed_out = False
         try:
