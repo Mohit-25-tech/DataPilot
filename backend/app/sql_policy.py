@@ -50,6 +50,7 @@ class SqlPolicy:
         default_factory=lambda: DEFAULT_FUNCTIONS
     )
     max_sql_length: int = 10000
+    max_ast_nodes: int = 1000
     max_rows: int = 1000
     timeout_seconds: float = 5
     max_result_bytes: int = 1048576
@@ -79,6 +80,7 @@ def policy_for_schema(schema: SchemaResponse, config: Settings = settings) -> Sq
         allowed_columns=_items(config.sql_allowed_columns),
         denied_columns=_items(config.sql_denied_columns),
         max_sql_length=config.sql_max_length,
+        max_ast_nodes=config.sql_max_ast_nodes,
         max_rows=config.query_max_rows,
         timeout_seconds=config.query_timeout_seconds,
         max_result_bytes=config.query_max_result_bytes,
