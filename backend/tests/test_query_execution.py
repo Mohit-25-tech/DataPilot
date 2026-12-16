@@ -3,7 +3,7 @@ import sqlite3
 from pathlib import Path
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.database import create_database_engine
@@ -142,6 +142,27 @@ def test_rejected_sql_never_opens_execution_engine(database, monkeypatch):
     assert calls == []
     with database[1].connect() as connection:
         assert connection.scalar(text("SELECT COUNT(*) FROM metric")) == 30
+
+
+def test_validated_sql_is_executed_without_rewriting(database, monkeypatch):
+    import app.query_execution as module
+
+    statements = []
+    original = module.create_readonly_engine
+
+    def watched_engine(url):
+        engine = original(url)
+        event.listen(
+            engine,
+            "before_cursor_execute",
+            lambda _connection, _cursor, statement, *_: statements.append(statement),
+        )
+        return engine
+
+    monkeypatch.setattr(module, "create_readonly_engine", watched_engine)
+    sql = " SELECT id FROM metric WHERE note = 'DELETE' ORDER BY id "
+    service(database).execute(sql, request_id="exact-sql")
+    assert statements == [sql]
 
 
 def test_readonly_uri_independently_blocks_writes(database):
