@@ -1,0 +1,118 @@
+from pathlib import Path
+
+import pytest
+from sqlalchemy import Engine, text
+
+from app.database import create_database_engine
+from app.schema_service import SchemaService
+from app.sql_policy import SqlPolicy, policy_for_schema
+from app.sql_validator import SqlValidator
+
+
+@pytest.fixture
+def schema(tmp_path: Path):
+    path = tmp_path / "guardrails.sqlite"
+    path.touch()
+    engine: Engine = create_database_engine(f"sqlite:///{path.as_posix()}")
+    with engine.begin() as connection:
+        connection.execute(
+            text('CREATE TABLE "parent" (id INTEGER, name TEXT, secret TEXT)')
+        )
+        connection.execute(text('CREATE TABLE "child" (id INTEGER, parent_id INTEGER)'))
+        connection.execute(text('CREATE TABLE "hidden" (id INTEGER)'))
+    result = SchemaService(engine).schema()
+    engine.dispose()
+    return result
+
+
+def code(validator: SqlValidator, sql: str) -> str | None:
+    result = validator.validate(sql)
+    return None if result.allowed else result.violations[0].code
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT name FROM parent",
+        "SeLeCt name FROM parent -- comment",
+        'SELECT "name" FROM "parent" WHERE name = \'DELETE\'',
+        "SELECT COUNT(*) FROM parent",
+        "SELECT p.name, COUNT(c.id) FROM parent p JOIN child c "
+        "ON p.id = c.parent_id GROUP BY p.name HAVING COUNT(c.id)>0 ORDER BY p.name",
+        "SELECT name FROM parent WHERE id IN (SELECT parent_id FROM child)",
+        "WITH c AS (SELECT name FROM parent) SELECT name FROM c",
+        "SELECT name FROM parent UNION ALL SELECT name FROM parent",
+        "SELECT name FROM parent WHERE EXISTS "
+        "(SELECT 1 FROM child WHERE child.parent_id = parent.id)",
+    ],
+)
+def test_supported_analytics(schema, sql):
+    assert code(SqlValidator(schema, policy_for_schema(schema)), sql) is None
+
+
+@pytest.mark.parametrize(
+    ("sql", "expected"),
+    [
+        ("", "INVALID_SQL"),
+        ("SELECT FROM parent", "INVALID_SQL"),
+        ("SELECT name FROM parent; DROP TABLE parent", "MULTIPLE_STATEMENTS"),
+        ("INSERT INTO parent (id) VALUES (3)", "FORBIDDEN_OPERATION"),
+        ("UPDATE parent SET name='x'", "FORBIDDEN_OPERATION"),
+        ("DELETE FROM parent", "FORBIDDEN_OPERATION"),
+        ("DROP TABLE parent", "FORBIDDEN_OPERATION"),
+        ("ALTER TABLE parent ADD COLUMN x INT", "FORBIDDEN_OPERATION"),
+        ("CREATE TABLE new_table (id INT)", "FORBIDDEN_OPERATION"),
+        ("PRAGMA user_version", "FORBIDDEN_OPERATION"),
+        ("ATTACH DATABASE 'x' AS other", "FORBIDDEN_OPERATION"),
+        ("DETACH DATABASE other", "FORBIDDEN_OPERATION"),
+        ("SELECT load_extension('x')", "FORBIDDEN_FUNCTION"),
+        ("SELECT random()", "FORBIDDEN_FUNCTION"),
+        ("SELECT name FROM nonexistent", "UNKNOWN_TABLE"),
+        ("SELECT missing FROM parent", "UNKNOWN_COLUMN"),
+        (
+            "SELECT id FROM parent JOIN child ON parent.id=child.parent_id",
+            "AMBIGUOUS_COLUMN",
+        ),
+        ("SELECT name FROM main.parent", "UNSUPPORTED_SYNTAX"),
+    ],
+)
+def test_rejected_sql(schema, sql, expected):
+    assert code(SqlValidator(schema, policy_for_schema(schema)), sql) == expected
+
+
+def test_access_policy_applies_in_nested_scopes_and_wildcards(schema):
+    policy = SqlPolicy(
+        allowed_tables=frozenset({"parent", "child"}),
+        denied_tables=frozenset({"hidden"}),
+        denied_columns=frozenset({"parent.secret"}),
+    )
+    validator = SqlValidator(schema, policy)
+    assert code(validator, "SELECT id FROM hidden") == "RESTRICTED_TABLE"
+    assert code(validator, "SELECT * FROM parent") == "RESTRICTED_COLUMN"
+    assert (
+        code(validator, "SELECT name FROM parent WHERE secret='x'")
+        == "RESTRICTED_COLUMN"
+    )
+    assert (
+        code(
+            validator,
+            "SELECT name FROM parent WHERE EXISTS "
+            "(SELECT 1 FROM child WHERE child.parent_id=parent.secret)",
+        )
+        == "RESTRICTED_COLUMN"
+    )
+    assert (
+        code(validator, "WITH c AS (SELECT secret FROM parent) SELECT secret FROM c")
+        == "RESTRICTED_COLUMN"
+    )
+    assert code(validator, "SELECT id FROM parent") is None
+
+
+def test_allowed_column_list_is_enforced(schema):
+    policy = SqlPolicy(
+        allowed_tables=frozenset({"parent"}),
+        allowed_columns=frozenset({"parent.name"}),
+    )
+    validator = SqlValidator(schema, policy)
+    assert code(validator, "SELECT name FROM parent") is None
+    assert code(validator, "SELECT id FROM parent") == "RESTRICTED_COLUMN"
