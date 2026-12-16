@@ -153,18 +153,25 @@ class SqlValidator:
             )
         try:
             statements = sqlglot.parse(sql, read=dialect, error_level="RAISE")
-        except (ParseError, ValueError, TypeError):
+        except (ParseError, ValueError, TypeError, RecursionError):
             return _violation("INVALID_SQL", "SQL could not be parsed")
         if len(statements) != 1 or statements[0] is None:
             return _violation(
                 "MULTIPLE_STATEMENTS", "Exactly one SQL statement is required"
             )
         tree = statements[0]
+        nodes = list(tree.walk())
+        if len(nodes) > self.policy.max_ast_nodes or any(
+            node.depth > 100 for node in nodes
+        ):
+            return _violation(
+                "QUERY_TOO_COMPLEX", "SQL query exceeds the complexity limit"
+            )
         if not isinstance(tree, _QUERY_ROOTS):
             return _violation(
                 "FORBIDDEN_OPERATION", "Only read-only SELECT queries are allowed"
             )
-        for node in tree.walk():
+        for node in nodes:
             if isinstance(node, exp.Select) and not node.expressions:
                 return _violation("INVALID_SQL", "SELECT must contain a projection")
             if isinstance(node, exp.Func):
@@ -213,7 +220,7 @@ class SqlValidator:
                 validate_qualify_columns=True,
                 expand_stars=True,
             )
-        except (OptimizeError, ValueError, KeyError):
+        except (OptimizeError, ValueError, KeyError, RecursionError):
             if _has_ambiguous_column(tree, self.schema):
                 return _violation(
                     "AMBIGUOUS_COLUMN", "SQL column reference is ambiguous"
