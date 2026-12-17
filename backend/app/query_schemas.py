@@ -4,16 +4,22 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from app.core.config import settings
+
 GenerationStatus = Literal["generated", "cannot_answer"]
 
 
 class QueryGenerationRequest(BaseModel):
-    question: str = Field(min_length=1, max_length=2000)
+    question: str = Field(min_length=1, max_length=settings.question_max_length)
 
     @field_validator("question", mode="before")
     @classmethod
     def strip_question(cls, value: object) -> object:
-        return value.strip() if isinstance(value, str) else value
+        if isinstance(value, str):
+            if any(ord(char) < 32 or ord(char) == 127 for char in value):
+                raise ValueError("Question contains an invalid control character")
+            return value.strip()
+        return value
 
 
 class ModelDraft(BaseModel):
