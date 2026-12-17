@@ -27,6 +27,15 @@ To use `POST /api/v1/query/generate`, set `GEMINI_API_KEY` and `LLM_MODEL` in `b
 
 Phase 3 adds `POST /api/v1/query/validate` for SQL policy checks and `POST /api/v1/query/ask` for generation followed by guarded, read-only execution. Copying `backend/.env.example` supplies a selected Chinook table allowlist; without `SQL_ALLOWED_TABLES`, execution policy denies all tables. `/validate` works without Gemini credentials. `/ask` needs the same Gemini settings as `/generate`. Review the [SQL security architecture and verification guide](docs/security-architecture.md) before approving other tables or columns. This is a development policy foundation, not production authentication or tenant isolation.
 
+Phase 4 adds a standalone local MCP server using the official Python SDK. It exposes seven typed tools for policy-filtered discovery, SQL drafting, validation, guarded execution, and the complete analytics pipeline. The same table and column policy now filters FastAPI discovery and LLM schema context. Start and test it from `backend` without a Gemini key:
+
+```powershell
+$env:SQL_ALLOWED_TABLES = 'Artist,Album,Track,Genre,Invoice,InvoiceLine,Customer'
+.\.venv\Scripts\python.exe scripts\mcp_client_demo.py
+```
+
+To run the server for an MCP host, use `.\.venv\Scripts\python.exe -m app.mcp_server` from `backend`. It communicates over stdio and has no public endpoint. See the [MCP architecture and Inspector guide](docs/mcp-architecture.md) for tool contracts, security boundaries, Inspector setup, and optional live Gemini checks.
+
 In a second PowerShell window, run the checks from `backend`:
 
 ```powershell

@@ -149,7 +149,7 @@ _MODEL_READ = ToolAnnotations(read_only_hint=True, open_world_hint=True)
 
 @mcp.tool(annotations=_LOCAL_READ)
 async def list_tables() -> TablesResponse:
-    """List approved tables and column counts; no row data or SQL execution."""
+    """List approved tables and column counts; never run client SQL."""
 
     async def operation() -> TablesResponse:
         schema = await asyncio.to_thread(_filtered_schema)
@@ -170,7 +170,7 @@ async def list_tables() -> TablesResponse:
 
 @mcp.tool(annotations=_LOCAL_READ)
 async def get_database_schema() -> SchemaResponse:
-    """Return bounded permitted schema metadata; no records or execution."""
+    """Return bounded permitted schema metadata; no records or client SQL."""
 
     async def operation() -> SchemaResponse:
         return _bounded(await asyncio.to_thread(_filtered_schema))

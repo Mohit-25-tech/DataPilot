@@ -1,6 +1,7 @@
 """MCP registration, policy boundaries and real stdio transport checks."""
 
 import asyncio
+import json
 import os
 import sqlite3
 import sys
@@ -11,8 +12,13 @@ from mcp import Client, StdioServerParameters
 from sqlalchemy import create_engine
 
 from app import analytics_service
+from app.analytics_service import AnalyticsService
 from app.core.config import settings
 from app.mcp_server import server
+from app.query_execution import QueryExecutionService
+from app.query_schemas import ModelDraft, ProviderResult
+from app.schema_service import SchemaService
+from app.text_to_sql_service import TextToSqlService
 
 NAMES = {
     "list_tables",
@@ -140,6 +146,90 @@ def test_empty_allowlist_and_missing_credentials(monkeypatch, sample_db):
             )
             assert generated.is_error
             assert "LLM_EMPTY_SCHEMA" in generated.content[0].text
+
+    try:
+        asyncio.run(check())
+    finally:
+        engine.dispose()
+
+
+def test_generation_and_ask_use_guarded_services(monkeypatch, sample_db):
+    engine = configured_client(monkeypatch, sample_db)
+
+    class Provider:
+        model = "mock-model"
+        prompt = None
+        draft = ModelDraft(
+            status="generated", sql="SELECT name FROM parent", explanation="Names"
+        )
+
+        async def generate(self, prompt):
+            self.prompt = prompt
+            return ProviderResult(draft=self.draft, model=self.model)
+
+    provider = Provider()
+
+    def loader():
+        return SchemaService(engine).schema()
+
+    generator = TextToSqlService(loader, provider)
+    analytics = AnalyticsService(
+        generator, QueryExecutionService(settings.database_url, loader), loader
+    )
+    monkeypatch.setattr(server, "get_text_to_sql_service", lambda: generator)
+    monkeypatch.setattr(server, "get_analytics_service", lambda: analytics)
+
+    async def check():
+        async with Client(server.mcp) as client:
+            draft = await client.call_tool("generate_sql", {"question": "Show names"})
+            assert draft.structured_content["sql"] == "SELECT name FROM parent"
+            assert draft.structured_content["validation_status"] == "unvalidated"
+            assert draft.structured_content["execution_status"] == "not_executed"
+            context = json.loads(provider.prompt.user_content)["schema"]
+            assert '"parent"' in context
+            assert '"secret"' not in context and '"hidden"' not in context
+            answered = await client.call_tool(
+                "ask_database", {"question": "Show names"}
+            )
+            assert answered.structured_content["status"] == "completed"
+            assert answered.structured_content["result"]["rows"] == [["A"]]
+            provider.draft = ModelDraft(
+                status="generated", sql="DELETE FROM parent", explanation="Unsafe"
+            )
+            rejected = await client.call_tool(
+                "ask_database", {"question": "Delete rows"}
+            )
+            assert rejected.structured_content["status"] == "rejected"
+            assert rejected.structured_content["result"] is None
+            provider.draft = ModelDraft(
+                status="cannot_answer", sql=None, explanation="No such field"
+            )
+            cannot = await client.call_tool("generate_sql", {"question": "Salary?"})
+            assert cannot.structured_content["status"] == "cannot_answer"
+            assert cannot.structured_content["sql"] is None
+            cannot_ask = await client.call_tool("ask_database", {"question": "Salary?"})
+            assert cannot_ask.structured_content["status"] == "cannot_answer"
+            assert cannot_ask.structured_content["result"] is None
+
+    try:
+        asyncio.run(check())
+        with sqlite3.connect(sample_db) as connection:
+            assert connection.execute("SELECT COUNT(*) FROM parent").fetchone() == (1,)
+    finally:
+        engine.dispose()
+
+
+def test_missing_credentials_has_sanitized_error(monkeypatch, sample_db):
+    engine = configured_client(monkeypatch, sample_db)
+    monkeypatch.setattr(settings, "gemini_api_key", None)
+
+    async def check():
+        async with Client(server.mcp) as client:
+            result = await client.call_tool(
+                "generate_sql", {"question": "Count parents"}
+            )
+            assert result.is_error and result.structured_content is None
+            assert "LLM_MISSING_CREDENTIALS" in result.content[0].text
 
     try:
         asyncio.run(check())
