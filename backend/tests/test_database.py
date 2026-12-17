@@ -17,6 +17,7 @@ from app.database import (
 )
 from app.main import app
 from app.schema_service import SchemaService
+from app.sql_policy import SqlPolicy
 from scripts import setup_database
 
 
@@ -120,6 +121,10 @@ def test_schema_inspection_and_serialization(engine: Engine) -> None:
 
 def test_database_api(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.api.database.get_engine", lambda: engine)
+    monkeypatch.setattr(
+        "app.api.database.policy_for_schema",
+        lambda _schema: SqlPolicy(allowed_tables=frozenset({"parent", "child"})),
+    )
     client = TestClient(app)
     health = client.get("/api/v1/database/health")
     assert health.status_code == 200
