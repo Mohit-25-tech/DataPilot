@@ -36,6 +36,8 @@ $env:SQL_ALLOWED_TABLES = 'Artist,Album,Track,Genre,Invoice,InvoiceLine,Customer
 
 To run the server for an MCP host, use `.\.venv\Scripts\python.exe -m app.mcp_server` from `backend`. It communicates over stdio and has no public endpoint. See the [MCP architecture and Inspector guide](docs/mcp-architecture.md) for tool contracts, security boundaries, Inspector setup, and optional live Gemini checks.
 
+Phase 5 adds a bounded LangGraph agent at `POST /api/v1/agent/ask`. It discovers approved schema and calls the existing MCP tools through a real local stdio session, validates generated SQL, makes at most two policy-eligible repair attempts by default, and executes only through the Phase 3 read-only pipeline. Ambiguous and unrelated questions stop before SQL generation. The request body is `{"question":"How many customers are in the database?"}`. Set `GEMINI_API_KEY` and `LLM_MODEL` for analytical questions; schema exploration works without either. Agent budgets and the default policy against sending query rows to an external model are configured in `backend/.env.example`. Read the [agent architecture and verification guide](docs/agent-orchestration.md) for routing, security boundaries, tests, and PowerShell commands.
+
 In a second PowerShell window, run the checks from `backend`:
 
 ```powershell
