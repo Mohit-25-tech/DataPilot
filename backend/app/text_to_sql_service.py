@@ -14,8 +14,10 @@ from app.database_schemas import SchemaResponse
 from app.gemini_provider import GeminiProvider
 from app.llm import GenerationFailure, LLMProvider
 from app.query_schemas import QueryGenerationRequest, QueryGenerationResponse
+from app.schema_access import filter_schema
 from app.schema_context import build_schema_context
 from app.schema_service import SchemaService
+from app.sql_policy import SqlPolicy, policy_for_schema
 from app.text_to_sql_prompt import make_prompt
 
 logger = logging.getLogger(__name__)
@@ -23,10 +25,14 @@ logger = logging.getLogger(__name__)
 
 class TextToSqlService:
     def __init__(
-        self, schema_loader: Callable[[], SchemaResponse], provider: LLMProvider
+        self,
+        schema_loader: Callable[[], SchemaResponse],
+        provider: LLMProvider,
+        policy_factory: Callable[[SchemaResponse], SqlPolicy] = policy_for_schema,
     ) -> None:
         self.schema_loader = schema_loader
         self.provider = provider
+        self.policy_factory = policy_factory
 
     async def generate(
         self, request: QueryGenerationRequest
@@ -45,7 +51,8 @@ class TextToSqlService:
                 raise GenerationFailure(
                     "database_unavailable", "Database schema is unavailable"
                 ) from exc
-            context = build_schema_context(schema)
+            visible_schema = filter_schema(schema, self.policy_factory(schema))
+            context = build_schema_context(visible_schema)
             result = await self.provider.generate(
                 make_prompt(request.question, context)
             )

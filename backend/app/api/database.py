@@ -17,8 +17,11 @@ from app.database_schemas import (
     SchemaResponse,
     TableInfo,
     TablesResponse,
+    TableSummary,
 )
+from app.schema_access import filter_schema
 from app.schema_service import SchemaService
+from app.sql_policy import policy_for_schema
 
 router = APIRouter(prefix="/api/v1/database", tags=["database"])
 Result = TypeVar("Result")
@@ -29,6 +32,11 @@ def _inspect(operation: Callable[[SchemaService], Result]) -> Result:
         return operation(SchemaService(get_engine()))
     except (DatabaseConfigurationError, SQLAlchemyError, OSError, ImportError) as exc:
         raise HTTPException(status_code=503, detail="Database unavailable") from exc
+
+
+def _visible_schema() -> SchemaResponse:
+    schema = _inspect(lambda service: service.schema())
+    return filter_schema(schema, policy_for_schema(schema))
 
 
 @router.get("/health", response_model=DatabaseHealth)
@@ -53,17 +61,34 @@ def database_health() -> DatabaseHealth | JSONResponse:
 
 @router.get("/schema", response_model=SchemaResponse)
 def database_schema() -> SchemaResponse:
-    return _inspect(lambda service: service.schema())
+    return _visible_schema()
 
 
 @router.get("/tables", response_model=TablesResponse)
 def database_tables() -> TablesResponse:
-    return _inspect(lambda service: service.tables())
+    schema = _visible_schema()
+    return TablesResponse(
+        database=schema.database,
+        tables=[
+            TableSummary(
+                name=table.name,
+                column_count=table.column_count,
+                row_count=None,
+            )
+            for table in schema.tables
+        ],
+    )
 
 
 @router.get("/tables/{table_name}", response_model=TableInfo)
 def database_table(table_name: str) -> TableInfo:
-    result = _inspect(lambda service: service.table(table_name))
-    if result is None:
+    if (
+        not table_name
+        or len(table_name) > 128
+        or any(ord(char) < 32 for char in table_name)
+    ):
         raise HTTPException(status_code=404, detail="Table not found")
-    return result
+    for table in _visible_schema().tables:
+        if table.name.casefold() == table_name.casefold():
+            return table
+    raise HTTPException(status_code=404, detail="Table not found")
