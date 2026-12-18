@@ -92,6 +92,7 @@ class AgentService:
         self.client_factory = client_factory
         self.model = model or _new_model()
         self.client: AgentMCPClient | None = None
+        self._latest_state: AgentState | None = None
         self.graph = self._build_graph()
 
     def _build_graph(self):
@@ -220,6 +221,7 @@ class AgentService:
                     route=state.get("route"),
                 ),
             ][-settings.agent_max_graph_steps :]
+            self._latest_state = state
             return state
 
         return node
@@ -437,6 +439,8 @@ class AgentService:
             state["final_answer"] = "SQL correction did not make progress."
             state["route"] = "failure"
             return
+        if len(draft.sql) > settings.sql_max_length:
+            raise AgentToolError("SQL_TOO_LONG")
         state["attempted_sql"] = (*state["attempted_sql"], draft.sql)[-6:]
         state["generated_sql"] = draft.sql
         state["validation_result"] = None
@@ -586,6 +590,7 @@ class AgentService:
             "model_identifier": None,
             "active_tool": None,
         }
+        self._latest_state = state
 
         async def execute() -> AgentState:
             async with self.client_factory() as client:
@@ -601,17 +606,21 @@ class AgentService:
                 execute(), timeout=settings.agent_timeout_seconds
             )
         except TimeoutError:
+            state = self._latest_state or state
             state["status"] = "timeout"
             state["final_answer"] = "The agent request timed out."
             state["execution_result"] = None
         except GraphRecursionError:
+            state = self._latest_state or state
             state["status"] = "budget_exceeded"
             state["final_answer"] = "The agent graph step budget was exceeded."
             state["execution_result"] = None
         except Exception:
+            state = self._latest_state or state
             state["status"] = "failed"
             state["final_answer"] = "The agent could not connect to its tools."
             state["execution_result"] = None
         finally:
             self.client = None
+            self._latest_state = None
         return self._response(state, (perf_counter() - started) * 1000)
