@@ -1,0 +1,109 @@
+"""Allowlisted, session-scoped client for the local DataPilot MCP server."""
+
+import json
+import os
+import re
+import sys
+from pathlib import Path
+from types import TracebackType
+from typing import Any
+
+from jsonschema import Draft202012Validator, ValidationError
+from mcp import Client, StdioServerParameters
+
+from app.core.config import settings
+
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+AGENT_TOOLS = frozenset(
+    {
+        "list_tables",
+        "get_database_schema",
+        "get_table_details",
+        "generate_sql",
+        "validate_sql",
+        "execute_safe_query",
+    }
+)
+_ERROR_CODE = re.compile(r"\b(?:POLICY_REJECTED:[A-Z_]+|[A-Z][A-Z_]+)\b")
+
+
+class AgentToolError(Exception):
+    def __init__(self, code: str) -> None:
+        self.code = code
+        super().__init__(code)
+
+
+class AgentMCPClient:
+    """Start a fixed local server and validate every discovered tool call."""
+
+    def __init__(self) -> None:
+        self._client: Client | None = None
+        self._schemas: dict[str, dict[str, Any]] = {}
+        self.discovered_names: tuple[str, ...] = ()
+
+    async def __aenter__(self) -> "AgentMCPClient":
+        params = StdioServerParameters(
+            command=sys.executable,
+            args=["-m", "app.mcp_server"],
+            cwd=BACKEND_DIR,
+            env=os.environ.copy(),
+        )
+        client = Client(params, read_timeout_seconds=settings.agent_timeout_seconds)
+        try:
+            await client.__aenter__()
+            tools = (await client.list_tools()).tools
+            self.discovered_names = tuple(tool.name for tool in tools)
+            self._schemas = {
+                tool.name: tool.input_schema
+                for tool in tools
+                if tool.name in AGENT_TOOLS
+            }
+            if set(self._schemas) != AGENT_TOOLS:
+                raise AgentToolError("MCP_TOOL_SET_UNAVAILABLE")
+            for schema in self._schemas.values():
+                Draft202012Validator.check_schema(schema)
+            self._client = client
+            return self
+        except Exception:
+            await client.__aexit__(None, None, None)
+            raise
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        if self._client is not None:
+            await self._client.__aexit__(exc_type, exc, tb)
+            self._client = None
+
+    async def call(self, name: str, arguments: dict[str, Any] | None = None) -> dict:
+        if name not in AGENT_TOOLS or name not in self._schemas or self._client is None:
+            raise AgentToolError("TOOL_NOT_APPROVED")
+        args = arguments or {}
+        try:
+            Draft202012Validator(self._schemas[name]).validate(args)
+        except ValidationError as exc:
+            raise AgentToolError("INVALID_TOOL_ARGUMENT") from exc
+        try:
+            result = await self._client.call_tool(name, args)
+        except TimeoutError as exc:
+            raise AgentToolError("MCP_TIMEOUT") from exc
+        except Exception as exc:
+            raise AgentToolError("MCP_UNAVAILABLE") from exc
+        if result.is_error:
+            message = " ".join(
+                item.text for item in result.content if item.type == "text"
+            )
+            match = _ERROR_CODE.search(message)
+            raise AgentToolError(match.group() if match else "MCP_TOOL_FAILED")
+        payload = result.structured_content
+        if not isinstance(payload, dict):
+            raise AgentToolError("MALFORMED_TOOL_RESPONSE")
+        if (
+            len(json.dumps(payload, ensure_ascii=False))
+            > settings.query_max_result_bytes + 8192
+        ):
+            raise AgentToolError("MCP_OUTPUT_LIMIT_EXCEEDED")
+        return payload
