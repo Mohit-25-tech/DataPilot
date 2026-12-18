@@ -57,6 +57,24 @@ class Settings(BaseSettings):
     sql_denied_columns: str | None = Field(
         default=None, validation_alias="SQL_DENIED_COLUMNS"
     )
+    agent_max_sql_retries: int = Field(
+        default=2, ge=0, le=5, validation_alias="AGENT_MAX_SQL_RETRIES"
+    )
+    agent_max_tool_calls: int = Field(
+        default=12, ge=1, le=50, validation_alias="AGENT_MAX_TOOL_CALLS"
+    )
+    agent_max_graph_steps: int = Field(
+        default=25, ge=5, le=100, validation_alias="AGENT_MAX_GRAPH_STEPS"
+    )
+    agent_timeout_seconds: float = Field(
+        default=90, gt=0, le=300, validation_alias="AGENT_TIMEOUT_SECONDS"
+    )
+    agent_max_context_chars: int = Field(
+        default=50000, ge=1000, le=100000, validation_alias="AGENT_MAX_CONTEXT_CHARS"
+    )
+    agent_allow_external_results: bool = Field(
+        default=False, validation_alias="AGENT_ALLOW_EXTERNAL_RESULTS"
+    )
 
     model_config = SettingsConfigDict(
         env_prefix="DATAPILOT_", env_file=BACKEND_DIR / ".env"
