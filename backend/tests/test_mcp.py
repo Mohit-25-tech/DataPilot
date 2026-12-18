@@ -11,7 +11,7 @@ import pytest
 from mcp import Client, StdioServerParameters
 from sqlalchemy import create_engine
 
-from app import analytics_service
+from app import analytics_service, text_to_sql_service
 from app.analytics_service import AnalyticsService
 from app.core.config import settings
 from app.mcp_server import server
@@ -51,6 +51,7 @@ def configured_client(monkeypatch, sample_db: Path):
     engine = create_engine(f"sqlite:///{sample_db.as_posix()}")
     monkeypatch.setattr(server, "get_engine", lambda: engine)
     monkeypatch.setattr(analytics_service, "get_engine", lambda: engine)
+    monkeypatch.setattr(text_to_sql_service, "get_engine", lambda: engine)
     monkeypatch.setattr(settings, "database_url", f"sqlite:///{sample_db.as_posix()}")
     monkeypatch.setattr(settings, "sql_allowed_tables", "parent,child")
     monkeypatch.setattr(settings, "sql_denied_columns", "parent.secret")
