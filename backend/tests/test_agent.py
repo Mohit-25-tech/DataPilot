@@ -167,6 +167,30 @@ def test_graph_compiles_and_completes(database):
     assert client.closed
 
 
+def test_grouped_join_uses_actual_bounded_execution(database, monkeypatch):
+    path, engine = database
+    with sqlite3.connect(path) as connection:
+        connection.executescript(
+            "CREATE TABLE Invoice (InvoiceId INTEGER PRIMARY KEY, "
+            "CustomerId INTEGER REFERENCES Customer(CustomerId), Total REAL);"
+            "INSERT INTO Invoice VALUES (1, 1, 2.0), (2, 2, 3.0), (3, 3, 1.5);"
+        )
+    monkeypatch.setattr(settings, "sql_allowed_tables", "Customer,Invoice")
+    client = FakeClient(
+        engine,
+        sql=(
+            "SELECT c.Country, SUM(i.Total) AS Revenue FROM Customer AS c "
+            "JOIN Invoice AS i ON c.CustomerId = i.CustomerId "
+            "GROUP BY c.Country ORDER BY Revenue DESC LIMIT 5"
+        ),
+    )
+    result = ask(client, question="Which five countries generated the highest revenue?")
+    assert result.status == "completed"
+    assert result.result.columns == ["Country", "Revenue"]
+    assert result.result.rows == [["India", 5.0], ["US", 1.5]]
+    assert result.agent.retry_count == 0
+
+
 def test_schema_clarification_and_unsupported_route_without_sql(database):
     _path, engine = database
     for question, expected in (
