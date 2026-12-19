@@ -1,5 +1,6 @@
 """Validated request, model draft, and API response shapes for SQL generation."""
 
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -47,6 +48,18 @@ class TokenUsage(BaseModel):
     total_tokens: int | None = Field(default=None, ge=0)
 
 
+class ProviderAttempt(BaseModel):
+    task: str
+    provider: str
+    model: str
+    status: Literal["completed", "failed"]
+    latency_ms: float = Field(ge=0)
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    estimated_cost_usd: Decimal | None = None
+    reason: str | None = None
+
+
 class ProviderResult(BaseModel):
     draft: ModelDraft
     model: str
@@ -63,3 +76,4 @@ class QueryGenerationResponse(BaseModel):
     model: str
     latency_ms: float = Field(ge=0)
     usage: TokenUsage | None
+    provider_attempts: list[ProviderAttempt] = Field(default_factory=list)

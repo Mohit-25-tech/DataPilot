@@ -18,6 +18,30 @@ class Settings(BaseSettings):
     gemini_api_key: SecretStr | None = Field(
         default=None, validation_alias="GEMINI_API_KEY"
     )
+    openai_api_key: SecretStr | None = Field(
+        default=None, validation_alias="OPENAI_API_KEY"
+    )
+    groq_api_key: SecretStr | None = Field(
+        default=None, validation_alias="GROQ_API_KEY"
+    )
+    openai_model: str | None = Field(default=None, validation_alias="OPENAI_MODEL")
+    groq_model: str | None = Field(default=None, validation_alias="GROQ_MODEL")
+    llm_intent_route: str | None = Field(
+        default=None, validation_alias="LLM_INTENT_ROUTE"
+    )
+    llm_sql_route: str | None = Field(default=None, validation_alias="LLM_SQL_ROUTE")
+    llm_repair_route: str | None = Field(
+        default=None, validation_alias="LLM_REPAIR_ROUTE"
+    )
+    llm_answer_route: str | None = Field(
+        default=None, validation_alias="LLM_ANSWER_ROUTE"
+    )
+    llm_max_attempts: int = Field(
+        default=3, ge=1, le=6, validation_alias="LLM_MAX_ATTEMPTS"
+    )
+    llm_pricing_usd_per_million: str | None = Field(
+        default=None, validation_alias="LLM_PRICING_USD_PER_MILLION"
+    )
     llm_timeout_seconds: float = Field(
         default=30, gt=0, le=120, validation_alias="LLM_TIMEOUT_SECONDS"
     )

@@ -38,6 +38,8 @@ To run the server for an MCP host, use `.\.venv\Scripts\python.exe -m app.mcp_se
 
 Phase 5 adds a bounded LangGraph agent at `POST /api/v1/agent/ask`. It discovers approved schema and calls the existing MCP tools through a real local stdio session, validates generated SQL, makes at most two policy-eligible repair attempts by default, and executes only through the Phase 3 read-only pipeline. Ambiguous and unrelated questions stop before SQL generation. The request body is `{"question":"How many customers are in the database?"}`. Set `GEMINI_API_KEY` and `LLM_MODEL` for analytical questions; schema exploration works without either. Agent budgets and the default policy against sending query rows to an external model are configured in `backend/.env.example`. Read the [agent architecture and verification guide](docs/agent-orchestration.md) for routing, security boundaries, tests, and PowerShell commands.
 
+Phase 6 adds task-specific routing and bounded fallback across the official Gemini, OpenAI, and Groq SDKs. Existing Gemini-only configuration still works. Set provider keys and model identifiers in the ignored `backend/.env`, then optionally set `LLM_INTENT_ROUTE`, `LLM_SQL_ROUTE`, `LLM_REPAIR_ROUTE`, and `LLM_ANSWER_ROUTE` to ordered provider lists such as `gemini,openai,groq`. `LLM_MAX_ATTEMPTS` bounds attempts per task. SQL and agent responses expose provider attempts, token usage, fallback counts, and estimated cost when pricing is configured. See the [LLM routing architecture guide](docs/llm-routing-architecture.md) for configuration, failure behavior, pricing format, tests, and limits.
+
 In a second PowerShell window, run the checks from `backend`:
 
 ```powershell
