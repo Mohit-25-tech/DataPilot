@@ -3,16 +3,16 @@
 import asyncio
 import logging
 from collections.abc import Callable
+from dataclasses import asdict
 from time import perf_counter
 from uuid import uuid4
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.core.config import settings
 from app.database import DatabaseConfigurationError, get_engine
 from app.database_schemas import SchemaResponse
-from app.gemini_provider import GeminiProvider
 from app.llm import GenerationFailure, LLMProvider
+from app.llm_router import LLMRouter
 from app.query_schemas import QueryGenerationRequest, QueryGenerationResponse
 from app.schema_access import filter_schema
 from app.schema_context import build_schema_context
@@ -66,6 +66,10 @@ class TextToSqlService:
                 model=result.model,
                 latency_ms=round((perf_counter() - started) * 1000, 2),
                 usage=result.usage,
+                provider_attempts=[
+                    asdict(attempt)
+                    for attempt in getattr(self.provider, "attempts", [])
+                ],
             )
         except GenerationFailure as exc:
             logger.warning(
@@ -92,15 +96,7 @@ class TextToSqlService:
 
 
 def get_text_to_sql_service() -> TextToSqlService:
-    if settings.llm_provider != "gemini":
-        raise GenerationFailure("unsupported_provider", "LLM provider is unsupported")
     return TextToSqlService(
         schema_loader=lambda: SchemaService(get_engine()).schema(),
-        provider=GeminiProvider(
-            api_key=settings.gemini_api_key,
-            model=settings.llm_model,
-            timeout_seconds=settings.llm_timeout_seconds,
-            temperature=settings.llm_temperature,
-            max_output_tokens=settings.llm_max_output_tokens,
-        ),
+        provider=LLMRouter("sql"),
     )
