@@ -5,6 +5,8 @@ import difflib
 import json
 import re
 from collections.abc import Callable
+from dataclasses import asdict
+from decimal import Decimal
 from time import perf_counter
 from typing import TypedDict
 from uuid import uuid4
@@ -29,8 +31,9 @@ from app.core.config import settings
 from app.database_schemas import SchemaResponse, TableInfo, TablesResponse
 from app.gemini_provider import GeminiProvider
 from app.llm import GenerationFailure, GenerationPrompt
+from app.llm_router import LLMRouter
 from app.mcp_server.schemas import GeneratedSQLResult, SafeQueryResult
-from app.query_schemas import ModelDraft, TokenUsage
+from app.query_schemas import ModelDraft, ProviderAttempt, TokenUsage
 from app.schema_access import filter_schema
 from app.schema_context import build_schema_context
 from app.security_schemas import QueryRows, ValidationResult
@@ -69,16 +72,11 @@ class AgentState(TypedDict, total=False):
     token_usage: TokenUsage | None
     model_identifier: str | None
     active_tool: str | None
+    provider_attempts: list[ProviderAttempt]
 
 
-def _new_model() -> GeminiProvider:
-    return GeminiProvider(
-        api_key=settings.gemini_api_key,
-        model=settings.llm_model,
-        timeout_seconds=settings.llm_timeout_seconds,
-        temperature=settings.llm_temperature,
-        max_output_tokens=settings.llm_max_output_tokens,
-    )
+def _new_model() -> LLMRouter:
+    return LLMRouter("intent")
 
 
 class AgentService:
@@ -87,13 +85,20 @@ class AgentService:
     def __init__(
         self,
         client_factory: Callable[[], AgentMCPClient] = AgentMCPClient,
-        model: GeminiProvider | None = None,
+        model: GeminiProvider | LLMRouter | None = None,
     ) -> None:
         self.client_factory = client_factory
         self.model = model or _new_model()
         self.client: AgentMCPClient | None = None
         self._latest_state: AgentState | None = None
         self.graph = self._build_graph()
+
+    def _task_model(self, task: str):
+        return (
+            self.model.for_task(task)
+            if isinstance(self.model, LLMRouter)
+            else self.model
+        )
 
     def _build_graph(self):
         graph = StateGraph(AgentState)
@@ -273,7 +278,9 @@ class AgentService:
         ):
             decision = IntentDecision(intent="schema_exploration")
         else:
-            decision, model, usage = await self.model.generate_structured(
+            decision, model, usage = await self._task_model(
+                "intent"
+            ).generate_structured(
                 GenerationPrompt(
                     system_instruction=(
                         "Classify the data question as analytical_query, "
@@ -341,6 +348,7 @@ class AgentService:
             await self._call(state, "generate_sql", {"question": state["question"]})
         )
         self._add_usage(state, draft.usage, draft.model)
+        state["provider_attempts"].extend(draft.provider_attempts)
         if draft.status == "cannot_answer":
             state["status"] = "cannot_answer"
             state["final_answer"] = draft.explanation
@@ -409,7 +417,7 @@ class AgentService:
 
     async def _repair_sql(self, state: AgentState) -> None:
         code = state["policy_violations"][0]
-        draft, model, usage = await self.model.generate_structured(
+        draft, model, usage = await self._task_model("repair").generate_structured(
             GenerationPrompt(
                 system_instruction=(
                     "Generate one corrected SQLite SELECT as structured output. "
@@ -498,7 +506,9 @@ class AgentService:
                 state["final_answer"] = fallback
             else:
                 try:
-                    draft, model, usage = await self.model.generate_structured(
+                    draft, model, usage = await self._task_model(
+                        "answer"
+                    ).generate_structured(
                         GenerationPrompt(
                             system_instruction=(
                                 "Answer concisely using only the query results. "
@@ -539,6 +549,34 @@ class AgentService:
 
     def _response(self, state: AgentState, elapsed_ms: float) -> AgentResponse:
         usage = state["token_usage"]
+        attempts = list(state["provider_attempts"])
+        if isinstance(self.model, LLMRouter):
+            attempts.extend(
+                ProviderAttempt.model_validate(asdict(item))
+                for item in self.model.attempts
+            )
+        cost = (
+            sum(
+                (
+                    item.estimated_cost_usd
+                    for item in attempts
+                    if item.status == "completed"
+                ),
+                Decimal(0),
+            )
+            if any(item.status == "completed" for item in attempts)
+            and all(
+                item.estimated_cost_usd is not None
+                for item in attempts
+                if item.status == "completed"
+            )
+            else None
+        )
+        fallbacks = sum(
+            1
+            for previous, current in zip(attempts, attempts[1:])
+            if previous.task == current.task and previous.status == "failed"
+        )
         return AgentResponse(
             request_id=state["request_id"],
             status=state["status"],
@@ -560,6 +598,9 @@ class AgentService:
                 input_tokens=usage.input_tokens if usage else None,
                 output_tokens=usage.output_tokens if usage else None,
                 model_identifier=state["model_identifier"],
+                provider_attempts=attempts,
+                fallback_count=fallbacks,
+                estimated_cost_usd=cost,
             ),
         )
 
@@ -589,6 +630,7 @@ class AgentService:
             "token_usage": None,
             "model_identifier": None,
             "active_tool": None,
+            "provider_attempts": [],
         }
         self._latest_state = state
 
