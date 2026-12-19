@@ -1,10 +1,11 @@
 """Typed public contracts and constrained model outputs for the agent."""
 
+from decimal import Decimal
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from app.query_schemas import QueryGenerationRequest
+from app.query_schemas import ProviderAttempt, QueryGenerationRequest
 from app.security_schemas import QueryRows, ValidationResult
 
 AgentIntent = Literal[
@@ -59,6 +60,9 @@ class AgentMetrics(BaseModel):
     input_tokens: int | None = None
     output_tokens: int | None = None
     model_identifier: str | None = None
+    provider_attempts: list[ProviderAttempt] = Field(default_factory=list)
+    fallback_count: int = 0
+    estimated_cost_usd: Decimal | None = None
 
 
 class AgentResponse(BaseModel):
