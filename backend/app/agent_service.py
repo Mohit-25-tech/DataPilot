@@ -577,6 +577,18 @@ class AgentService:
             for previous, current in zip(attempts, attempts[1:])
             if previous.task == current.task and previous.status == "failed"
         )
+        attempt_trace = [
+            AgentTrace(
+                node="llm_attempt",
+                tool=item.provider,
+                status=item.status,
+                duration_ms=item.latency_ms,
+                retry_attempt=0,
+                code=item.reason,
+                route=item.task,
+            )
+            for item in attempts
+        ]
         return AgentResponse(
             request_id=state["request_id"],
             status=state["status"],
@@ -591,7 +603,7 @@ class AgentService:
             agent=AgentMetadata(
                 retry_count=state["retry_count"],
                 tool_call_count=state["tool_call_count"],
-                trace=state["execution_trace"],
+                trace=[*state["execution_trace"], *attempt_trace],
             ),
             metrics=AgentMetrics(
                 total_latency_ms=round(elapsed_ms, 2),
