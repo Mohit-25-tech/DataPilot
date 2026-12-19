@@ -2,14 +2,16 @@
 
 import asyncio
 from collections.abc import Callable
-from typing import Any
+from typing import Any, TypeVar
 
 from google import genai
 from google.genai import errors, types
-from pydantic import SecretStr, ValidationError
+from pydantic import BaseModel, SecretStr, ValidationError
 
 from app.llm import GenerationFailure, GenerationPrompt
 from app.query_schemas import ModelDraft, ProviderResult, TokenUsage
+
+StructuredResponse = TypeVar("StructuredResponse", bound=BaseModel)
 
 
 class GeminiProvider:
@@ -72,11 +74,19 @@ class GeminiProvider:
         )
 
     async def generate(self, prompt: GenerationPrompt) -> ProviderResult:
+        draft, model, usage = await self.generate_structured(prompt, ModelDraft)
+        return ProviderResult(draft=draft, model=model, usage=usage)
+
+    async def generate_structured(
+        self, prompt: GenerationPrompt, response_schema: type[StructuredResponse]
+    ) -> tuple[StructuredResponse, str, TokenUsage | None]:
+        """Request one typed response using the existing Gemini configuration."""
+
         key = self._credentials()
         config = types.GenerateContentConfig(
             system_instruction=prompt.system_instruction,
             response_mime_type="application/json",
-            response_schema=ModelDraft,
+            response_schema=response_schema,
             temperature=self.temperature,
             max_output_tokens=self.max_output_tokens,
         )
@@ -104,11 +114,21 @@ class GeminiProvider:
         except Exception as exc:
             raise GenerationFailure("provider_error", "Gemini request failed") from exc
 
-        draft = self._draft(response)
-        return ProviderResult(
-            draft=draft,
-            model=getattr(response, "model_version", None) or self.model,
-            usage=self._usage(response),
+        try:
+            if response.parsed is not None:
+                parsed = response_schema.model_validate(response.parsed)
+            elif response.text:
+                parsed = response_schema.model_validate_json(response.text)
+            else:
+                raise ValueError("Empty structured response")
+        except (ValidationError, ValueError, TypeError) as exc:
+            raise GenerationFailure(
+                "malformed_output", "Gemini returned an invalid structured response"
+            ) from exc
+        return (
+            parsed,
+            getattr(response, "model_version", None) or self.model,
+            self._usage(response),
         )
 
     @staticmethod
