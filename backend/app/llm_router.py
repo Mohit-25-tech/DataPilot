@@ -1,0 +1,273 @@
+"""Task-based structured generation with bounded provider fallback."""
+
+import asyncio
+import json
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from time import perf_counter
+from typing import TypeVar
+
+import groq
+import openai
+from pydantic import BaseModel, ValidationError
+
+from app.core.config import Settings, settings
+from app.gemini_provider import GeminiProvider
+from app.llm import GenerationFailure, GenerationPrompt
+from app.query_schemas import ModelDraft, ProviderResult, TokenUsage
+
+Response = TypeVar("Response", bound=BaseModel)
+RETRYABLE = frozenset(
+    {"rate_limit", "timeout", "provider_error", "invalid_model", "malformed_output"}
+)
+TASKS = frozenset({"intent", "sql", "repair", "answer"})
+
+
+@dataclass(frozen=True)
+class ModelAttempt:
+    task: str
+    provider: str
+    model: str
+    status: str
+    latency_ms: float
+    input_tokens: int | None
+    output_tokens: int | None
+    estimated_cost_usd: Decimal | None
+    reason: str | None = None
+
+
+def _category(error: Exception) -> str:
+    if isinstance(error, GenerationFailure):
+        return error.category
+    if isinstance(
+        error, (asyncio.TimeoutError, openai.APITimeoutError, groq.APITimeoutError)
+    ):
+        return "timeout"
+    if isinstance(
+        error, (ValidationError, ValueError, TypeError, json.JSONDecodeError)
+    ):
+        return "malformed_output"
+    status = getattr(error, "status_code", None)
+    if status in (401, 403):
+        return "provider_auth"
+    if status == 404:
+        return "invalid_model"
+    if status == 429:
+        return "rate_limit"
+    if status in (408, 504):
+        return "timeout"
+    return "provider_error"
+
+
+class LLMRouter:
+    """One request-scoped router; no global attempt history or credential logging."""
+
+    def __init__(
+        self, task: str, config: Settings = settings, provider_factory=None
+    ) -> None:
+        if task not in TASKS:
+            raise ValueError("Unknown LLM task")
+        self.task = task
+        self.config = config
+        self.provider_factory = provider_factory
+        self.attempts: list[ModelAttempt] = []
+        self.model = self._chain()[0] if self._chain() else ""
+
+    def for_task(self, task: str) -> "LLMRouter":
+        child = LLMRouter(task, self.config, self.provider_factory)
+        child.attempts = self.attempts
+        return child
+
+    def _chain(self) -> list[str]:
+        value = {
+            "intent": self.config.llm_intent_route,
+            "sql": self.config.llm_sql_route,
+            "repair": self.config.llm_repair_route,
+            "answer": self.config.llm_answer_route,
+        }[self.task] or self.config.llm_provider
+        return list(
+            dict.fromkeys(
+                item.strip().lower() for item in value.split(",") if item.strip()
+            )
+        )
+
+    def _credentials(self, name: str) -> tuple[str | None, str | None]:
+        key = {
+            "gemini": self.config.gemini_api_key,
+            "openai": self.config.openai_api_key,
+            "groq": self.config.groq_api_key,
+        }.get(name)
+        model = {
+            "gemini": self.config.llm_model,
+            "openai": self.config.openai_model,
+            "groq": self.config.groq_model,
+        }.get(name)
+        return (key.get_secret_value().strip() if key else None), model
+
+    def _price(
+        self, provider: str, model: str, usage: TokenUsage | None
+    ) -> Decimal | None:
+        if not usage or usage.input_tokens is None or usage.output_tokens is None:
+            return None
+        for part in (self.config.llm_pricing_usd_per_million or "").split(","):
+            try:
+                identifier, input_rate, output_rate = part.strip().rsplit(":", 2)
+                if identifier == f"{provider}/{model}":
+                    rates = (Decimal(input_rate), Decimal(output_rate))
+                    if any(rate < 0 or not rate.is_finite() for rate in rates):
+                        return None
+                    return (
+                        Decimal(usage.input_tokens) * rates[0]
+                        + Decimal(usage.output_tokens) * rates[1]
+                    ) / Decimal(1_000_000)
+            except (ValueError, InvalidOperation):
+                continue
+        return None
+
+    async def _request(
+        self,
+        provider: str,
+        key: str,
+        model: str,
+        prompt: GenerationPrompt,
+        response_schema: type[Response],
+    ) -> tuple[Response, str, TokenUsage | None]:
+        if self.provider_factory:
+            return await self.provider_factory(
+                provider, key, model, prompt, response_schema
+            )
+        if provider == "gemini":
+            return await GeminiProvider(
+                api_key=self.config.gemini_api_key,
+                model=model,
+                timeout_seconds=self.config.llm_timeout_seconds,
+                temperature=self.config.llm_temperature,
+                max_output_tokens=self.config.llm_max_output_tokens,
+            ).generate_structured(prompt, response_schema)
+        if provider == "openai":
+            async with openai.AsyncOpenAI(
+                api_key=key, timeout=self.config.llm_timeout_seconds, max_retries=0
+            ) as client:
+                result = await client.chat.completions.parse(
+                    model=model,
+                    messages=[
+                        {"role": "system", "content": prompt.system_instruction},
+                        {"role": "user", "content": prompt.user_content},
+                    ],
+                    response_format=response_schema,
+                    temperature=self.config.llm_temperature,
+                )
+            parsed = result.choices[0].message.parsed
+            if parsed is None:
+                raise GenerationFailure(
+                    "malformed_output", "Provider returned no structured response"
+                )
+            usage = result.usage
+            return (
+                response_schema.model_validate(parsed),
+                result.model or model,
+                (
+                    TokenUsage(
+                        input_tokens=usage.prompt_tokens,
+                        output_tokens=usage.completion_tokens,
+                        total_tokens=usage.total_tokens,
+                    )
+                    if usage
+                    else None
+                ),
+            )
+        if provider == "groq":
+            async with groq.AsyncGroq(
+                api_key=key, timeout=self.config.llm_timeout_seconds, max_retries=0
+            ) as client:
+                result = await client.chat.completions.create(
+                    model=model,
+                    messages=[
+                        {"role": "system", "content": prompt.system_instruction},
+                        {"role": "user", "content": prompt.user_content},
+                    ],
+                    response_format={"type": "json_object"},
+                    temperature=self.config.llm_temperature,
+                )
+            content = result.choices[0].message.content
+            if not content:
+                raise GenerationFailure(
+                    "malformed_output", "Provider returned no structured response"
+                )
+            usage = result.usage
+            return (
+                response_schema.model_validate_json(content),
+                result.model or model,
+                (
+                    TokenUsage(
+                        input_tokens=usage.prompt_tokens,
+                        output_tokens=usage.completion_tokens,
+                        total_tokens=usage.total_tokens,
+                    )
+                    if usage
+                    else None
+                ),
+            )
+        raise GenerationFailure("unsupported_provider", "Provider is unsupported")
+
+    async def generate_structured(
+        self, prompt: GenerationPrompt, response_schema: type[Response]
+    ) -> tuple[Response, str, TokenUsage | None]:
+        last: GenerationFailure | None = None
+        configured = 0
+        for provider in self._chain():
+            if provider not in {"gemini", "openai", "groq"}:
+                raise GenerationFailure(
+                    "unsupported_provider", "Provider is unsupported"
+                )
+            key, model = self._credentials(provider)
+            if not key or not model:
+                continue
+            configured += 1
+            if configured > self.config.llm_max_attempts:
+                break
+            started = perf_counter()
+            try:
+                parsed, actual_model, usage = await asyncio.wait_for(
+                    self._request(provider, key, model, prompt, response_schema),
+                    timeout=self.config.llm_timeout_seconds,
+                )
+            except Exception as error:
+                category = _category(error)
+                self.attempts.append(
+                    ModelAttempt(
+                        self.task,
+                        provider,
+                        model,
+                        "failed",
+                        round((perf_counter() - started) * 1000, 2),
+                        None,
+                        None,
+                        None,
+                        category,
+                    )
+                )
+                last = GenerationFailure(category, "Provider request failed")
+                if category not in RETRYABLE:
+                    raise last from None
+                continue
+            self.attempts.append(
+                ModelAttempt(
+                    self.task,
+                    provider,
+                    actual_model,
+                    "completed",
+                    round((perf_counter() - started) * 1000, 2),
+                    usage.input_tokens if usage else None,
+                    usage.output_tokens if usage else None,
+                    self._price(provider, model, usage),
+                )
+            )
+            return parsed, actual_model, usage
+        raise last or GenerationFailure(
+            "missing_credentials", "No configured provider is available"
+        )
+
+    async def generate(self, prompt: GenerationPrompt) -> ProviderResult:
+        draft, model, usage = await self.generate_structured(prompt, ModelDraft)
+        return ProviderResult(draft=draft, model=model, usage=usage)
