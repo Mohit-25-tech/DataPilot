@@ -183,7 +183,11 @@ class LLMRouter:
                 result = await client.chat.completions.create(
                     model=model,
                     messages=[
-                        {"role": "system", "content": prompt.system_instruction},
+                        {
+                            "role": "system",
+                            "content": "Return a JSON object. "
+                            + prompt.system_instruction,
+                        },
                         {"role": "user", "content": prompt.user_content},
                     ],
                     response_format={"type": "json_object"},
