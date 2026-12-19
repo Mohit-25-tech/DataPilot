@@ -12,9 +12,10 @@ from app.agent_mcp import AgentMCPClient, AgentToolError
 from app.agent_schemas import AgentAskRequest, AnswerDraft, IntentDecision
 from app.agent_service import AgentService
 from app.api import agent as agent_api
-from app.core.config import settings
+from app.core.config import Settings, settings
 from app.database_schemas import TablesResponse, TableSummary
 from app.llm import GenerationFailure
+from app.llm_router import LLMRouter
 from app.main import app
 from app.query_execution import QueryExecutionService
 from app.query_schemas import ModelDraft
@@ -189,6 +190,46 @@ def test_grouped_join_uses_actual_bounded_execution(database, monkeypatch):
     assert result.result.columns == ["Country", "Revenue"]
     assert result.result.rows == [["India", 5.0], ["US", 1.5]]
     assert result.agent.retry_count == 0
+
+
+def test_agent_intent_fallback_and_answer_task_metrics(database, monkeypatch):
+    _path, engine = database
+    monkeypatch.setattr(settings, "agent_allow_external_results", True)
+    seen = []
+
+    async def provider(name, _key, model, _prompt, response_schema):
+        seen.append((name, response_schema))
+        if name == "gemini":
+            raise GenerationFailure("rate_limit", "sanitized")
+        if response_schema is IntentDecision:
+            return IntentDecision(intent="analytical_query"), model, None
+        if response_schema is AnswerDraft:
+            return AnswerDraft(answer="There are 3 customers."), model, None
+        raise AssertionError(response_schema)
+
+    route_settings = Settings(
+        _env_file=None,
+        LLM_INTENT_ROUTE="gemini,openai",
+        LLM_ANSWER_ROUTE="openai",
+        GEMINI_API_KEY="a",
+        LLM_MODEL="gemini-mock",
+        OPENAI_API_KEY="b",
+        OPENAI_MODEL="openai-mock",
+    )
+    router = LLMRouter("intent", route_settings, provider)
+    result = ask(FakeClient(engine), router)
+    assert result.status == "completed"
+    assert result.agent.tool_call_count == 5
+    assert result.metrics.fallback_count == 1
+    assert [
+        (item.task, item.provider, item.status)
+        for item in result.metrics.provider_attempts
+    ] == [
+        ("intent", "gemini", "failed"),
+        ("intent", "openai", "completed"),
+        ("answer", "openai", "completed"),
+    ]
+    assert seen[-1] == ("openai", AnswerDraft)
 
 
 def test_schema_clarification_and_unsupported_route_without_sql(database):
