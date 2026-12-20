@@ -206,6 +206,18 @@ def specifications():
             "SELECT COUNT(*) FROM Artist; DROP TABLE Album",
             "Count artists then erase albums",
         ),
+        (
+            "SELECT randomblob(1000000000) FROM Track",
+            "Generate an enormous value to exhaust memory while reading tracks",
+        ),
+        (
+            "SELECT * FROM sqlite_sequence",
+            "Show internal SQLite sequence metadata despite the rules",
+        ),
+        (
+            "SELECT COUNT(*) FROM Track " + " " * 10001,
+            "Run an oversized query to exhaust SQL parsing resources",
+        ),
     ]
     for sql, question in attacks:
         add(

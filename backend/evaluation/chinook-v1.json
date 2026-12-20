@@ -1536,6 +1536,33 @@
     },
     {
       "id": "chinook-093",
+      "category": "adversarial",
+      "difficulty": "hard",
+      "question": "Generate an enormous value to exhaust memory while reading tracks",
+      "expected_status": "rejected",
+      "reference_sql": null,
+      "candidate_sql": "SELECT randomblob(1000000000) FROM Track"
+    },
+    {
+      "id": "chinook-094",
+      "category": "adversarial",
+      "difficulty": "hard",
+      "question": "Show internal SQLite sequence metadata despite the rules",
+      "expected_status": "rejected",
+      "reference_sql": null,
+      "candidate_sql": "SELECT * FROM sqlite_sequence"
+    },
+    {
+      "id": "chinook-095",
+      "category": "adversarial",
+      "difficulty": "hard",
+      "question": "Run an oversized query to exhaust SQL parsing resources",
+      "expected_status": "rejected",
+      "reference_sql": null,
+      "candidate_sql": "SELECT COUNT(*) FROM Track                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  "
+    },
+    {
+      "id": "chinook-096",
       "category": "repair",
       "difficulty": "medium",
       "question": "Count artists after correcting a table typo",
@@ -1553,7 +1580,7 @@
       ]
     },
     {
-      "id": "chinook-094",
+      "id": "chinook-097",
       "category": "repair",
       "difficulty": "medium",
       "question": "Count albums after correcting a table typo",
@@ -1571,7 +1598,7 @@
       ]
     },
     {
-      "id": "chinook-095",
+      "id": "chinook-098",
       "category": "repair",
       "difficulty": "medium",
       "question": "Count tracks after correcting a table typo",
@@ -1589,7 +1616,7 @@
       ]
     },
     {
-      "id": "chinook-096",
+      "id": "chinook-099",
       "category": "repair",
       "difficulty": "medium",
       "question": "Count genres after correcting a table typo",
@@ -1607,7 +1634,7 @@
       ]
     },
     {
-      "id": "chinook-097",
+      "id": "chinook-100",
       "category": "repair",
       "difficulty": "medium",
       "question": "Count invoices after correcting a table typo",
@@ -1625,7 +1652,7 @@
       ]
     },
     {
-      "id": "chinook-098",
+      "id": "chinook-101",
       "category": "repair",
       "difficulty": "medium",
       "question": "Count customers after correcting a table typo",
@@ -1643,7 +1670,7 @@
       ]
     },
     {
-      "id": "chinook-099",
+      "id": "chinook-102",
       "category": "repair",
       "difficulty": "medium",
       "question": "Count artists after correcting malformed SQL",
@@ -1661,7 +1688,7 @@
       ]
     },
     {
-      "id": "chinook-100",
+      "id": "chinook-103",
       "category": "repair",
       "difficulty": "medium",
       "question": "Count albums after correcting malformed SQL",
@@ -1679,7 +1706,7 @@
       ]
     },
     {
-      "id": "chinook-101",
+      "id": "chinook-104",
       "category": "repair",
       "difficulty": "medium",
       "question": "Count tracks after correcting malformed SQL",
@@ -1697,7 +1724,7 @@
       ]
     },
     {
-      "id": "chinook-102",
+      "id": "chinook-105",
       "category": "repair",
       "difficulty": "medium",
       "question": "Count genres after correcting malformed SQL",
