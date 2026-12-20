@@ -117,9 +117,18 @@ class SqlValidator:
         self.policy = policy
 
     def validate(self, sql: str, *, request_id: str | None = None) -> ValidationResult:
+        from app.observability import record_sql_rejection, span
+
         identifier = request_id or str(uuid4())
         started = perf_counter()
-        violation = self._check(sql)
+        with span("sql.validate") as observation:
+            violation = self._check(sql)
+            if observation:
+                observation.set_attribute("sql.validation.allowed", violation is None)
+                if violation:
+                    observation.set_attribute("sql.validation.code", violation.code)
+        if violation:
+            record_sql_rejection(violation.code)
         result = ValidationResult(
             request_id=identifier,
             allowed=violation is None,

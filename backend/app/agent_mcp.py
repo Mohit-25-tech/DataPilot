@@ -5,6 +5,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from time import perf_counter
 from types import TracebackType
 from typing import Any
 
@@ -12,6 +13,7 @@ from jsonschema import Draft202012Validator, ValidationError
 from mcp import Client, StdioServerParameters
 
 from app.core.config import settings
+from app.observability import inject_environment, record_mcp, span
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 AGENT_TOOLS = frozenset(
@@ -42,11 +44,13 @@ class AgentMCPClient:
         self.discovered_names: tuple[str, ...] = ()
 
     async def __aenter__(self) -> "AgentMCPClient":
+        environment = os.environ.copy()
+        inject_environment(environment)
         params = StdioServerParameters(
             command=sys.executable,
             args=["-m", "app.mcp_server"],
             cwd=BACKEND_DIR,
-            env=os.environ.copy(),
+            env=environment,
         )
         client = Client(params, read_timeout_seconds=settings.agent_timeout_seconds)
         try:
@@ -86,24 +90,33 @@ class AgentMCPClient:
             Draft202012Validator(self._schemas[name]).validate(args)
         except ValidationError as exc:
             raise AgentToolError("INVALID_TOOL_ARGUMENT") from exc
+        started = perf_counter()
+        status = "failed"
         try:
-            result = await self._client.call_tool(name, args)
-        except TimeoutError as exc:
-            raise AgentToolError("MCP_TIMEOUT") from exc
-        except Exception as exc:
-            raise AgentToolError("MCP_UNAVAILABLE") from exc
-        if result.is_error:
-            message = " ".join(
-                item.text for item in result.content if item.type == "text"
-            )
-            match = _ERROR_CODE.search(message)
-            raise AgentToolError(match.group() if match else "MCP_TOOL_FAILED")
-        payload = result.structured_content
-        if not isinstance(payload, dict):
-            raise AgentToolError("MALFORMED_TOOL_RESPONSE")
-        if (
-            len(json.dumps(payload, ensure_ascii=False))
-            > settings.query_max_result_bytes + 8192
-        ):
-            raise AgentToolError("MCP_OUTPUT_LIMIT_EXCEEDED")
-        return payload
+            with span("mcp.tool") as observation:
+                if observation is not None:
+                    observation.set_attribute("mcp.tool.name", name)
+                try:
+                    result = await self._client.call_tool(name, args)
+                except TimeoutError as exc:
+                    raise AgentToolError("MCP_TIMEOUT") from exc
+                except Exception as exc:
+                    raise AgentToolError("MCP_UNAVAILABLE") from exc
+                if result.is_error:
+                    message = " ".join(
+                        item.text for item in result.content if item.type == "text"
+                    )
+                    match = _ERROR_CODE.search(message)
+                    raise AgentToolError(match.group() if match else "MCP_TOOL_FAILED")
+                payload = result.structured_content
+                if not isinstance(payload, dict):
+                    raise AgentToolError("MALFORMED_TOOL_RESPONSE")
+                if (
+                    len(json.dumps(payload, ensure_ascii=False))
+                    > settings.query_max_result_bytes + 8192
+                ):
+                    raise AgentToolError("MCP_OUTPUT_LIMIT_EXCEEDED")
+                status = "completed"
+                return payload
+        finally:
+            record_mcp(name, status, perf_counter() - started)

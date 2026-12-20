@@ -33,6 +33,7 @@ from app.gemini_provider import GeminiProvider
 from app.llm import GenerationFailure, GenerationPrompt
 from app.llm_router import LLMRouter
 from app.mcp_server.schemas import GeneratedSQLResult, SafeQueryResult
+from app.observability import record_agent, request_id_var, span
 from app.query_schemas import ModelDraft, ProviderAttempt, TokenUsage
 from app.schema_access import filter_schema
 from app.schema_context import build_schema_context
@@ -182,7 +183,8 @@ class AgentService:
             state["active_tool"] = None
             code = None
             try:
-                await operation(state)
+                with span("agent." + name):
+                    await operation(state)
             except AgentToolError as exc:
                 code = exc.code
                 state["status"] = (
@@ -619,7 +621,7 @@ class AgentService:
     async def ask(self, request: AgentAskRequest) -> AgentResponse:
         started = perf_counter()
         state: AgentState = {
-            "request_id": str(uuid4()),
+            "request_id": request_id_var.get() or str(uuid4()),
             "question": request.question,
             "intent": None,
             "available_tools": (),
@@ -645,6 +647,7 @@ class AgentService:
             "provider_attempts": [],
         }
         self._latest_state = state
+        request_token = request_id_var.set(state["request_id"])
 
         async def execute() -> AgentState:
             async with self.client_factory() as client:
@@ -656,9 +659,14 @@ class AgentService:
                 )
 
         try:
-            state = await asyncio.wait_for(
-                execute(), timeout=settings.agent_timeout_seconds
-            )
+            with span("agent.request") as observation:
+                if observation is not None:
+                    observation.set_attribute(
+                        "datapilot.request_id", state["request_id"]
+                    )
+                state = await asyncio.wait_for(
+                    execute(), timeout=settings.agent_timeout_seconds
+                )
         except TimeoutError:
             state = self._latest_state or state
             state["status"] = "timeout"
@@ -677,4 +685,6 @@ class AgentService:
         finally:
             self.client = None
             self._latest_state = None
+            request_id_var.reset(request_token)
+        record_agent(state["status"], state["retry_count"])
         return self._response(state, (perf_counter() - started) * 1000)

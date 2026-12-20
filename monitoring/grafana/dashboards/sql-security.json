@@ -1,0 +1,9 @@
+{
+  "uid": "datapilot-sql", "title": "DataPilot SQL Security", "tags": ["datapilot"],
+  "schemaVersion": 41, "version": 1, "refresh": "15s", "time": {"from": "now-1h", "to": "now"},
+  "panels": [
+    {"id": 1, "title": "Guardrail rejections", "type": "timeseries", "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "datapilot-prometheus"}, "targets": [{"expr": "sum by (code) (rate(datapilot_sql_rejections_total[5m]))", "refId": "A"}]},
+    {"id": 2, "title": "SQL timeouts", "type": "timeseries", "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "datapilot-prometheus"}, "targets": [{"expr": "rate(datapilot_sql_timeouts_total[5m])", "refId": "A"}]},
+    {"id": 3, "title": "Execution p95 latency", "type": "timeseries", "gridPos": {"x": 0, "y": 8, "w": 24, "h": 8}, "datasource": {"type": "prometheus", "uid": "datapilot-prometheus"}, "targets": [{"expr": "histogram_quantile(0.95, sum by (le, status) (rate(datapilot_sql_execution_seconds_bucket[5m])))", "refId": "A"}]}
+  ]
+}

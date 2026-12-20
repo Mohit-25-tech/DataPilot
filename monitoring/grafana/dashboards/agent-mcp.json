@@ -1,0 +1,10 @@
+{
+  "uid": "datapilot-agent", "title": "DataPilot Agent and MCP Workflow", "tags": ["datapilot"],
+  "schemaVersion": 41, "version": 1, "refresh": "15s", "time": {"from": "now-1h", "to": "now"},
+  "panels": [
+    {"id": 1, "title": "Agent outcomes", "type": "timeseries", "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "datapilot-prometheus"}, "targets": [{"expr": "sum by (status) (rate(datapilot_agent_results_total[5m]))", "refId": "A"}]},
+    {"id": 2, "title": "Agent success ratio", "type": "timeseries", "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "datapilot-prometheus"}, "targets": [{"expr": "sum(rate(datapilot_agent_results_total{status=\"completed\"}[5m])) / clamp_min(sum(rate(datapilot_agent_results_total[5m])), 0.001)", "refId": "A"}]},
+    {"id": 3, "title": "MCP calls", "type": "timeseries", "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "datapilot-prometheus"}, "targets": [{"expr": "sum by (tool, status) (rate(datapilot_mcp_calls_total[5m]))", "refId": "A"}]},
+    {"id": 4, "title": "SQL repair attempts", "type": "timeseries", "gridPos": {"x": 12, "y": 8, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "datapilot-prometheus"}, "targets": [{"expr": "increase(datapilot_agent_repairs_total[1h])", "refId": "A"}]}
+  ]
+}

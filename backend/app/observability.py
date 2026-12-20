@@ -1,0 +1,320 @@
+"""Privacy-preserving, optional tracing and bounded Prometheus metrics."""
+
+import json
+import logging
+import threading
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
+
+from opentelemetry import propagate, trace
+from opentelemetry.sdk.resources import Resource
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+from prometheus_client import CONTENT_TYPE_LATEST, Counter, Histogram, generate_latest
+
+from app.core.config import settings
+
+request_id_var: ContextVar[str | None] = ContextVar("request_id", default=None)
+_configured = False
+_lock = threading.Lock()
+_langfuse = None
+_logger = logging.getLogger(__name__)
+
+API_REQUESTS = Counter(
+    "datapilot_api_requests_total", "API responses", ["route", "method", "status"]
+)
+API_LATENCY = Histogram("datapilot_api_duration_seconds", "API duration", ["route"])
+LLM_REQUESTS = Counter(
+    "datapilot_llm_requests_total",
+    "Model attempts",
+    ["provider", "model", "task", "status"],
+)
+LLM_FAILURES = Counter(
+    "datapilot_llm_failures_total", "Model failures", ["provider", "task", "reason"]
+)
+LLM_FALLBACKS = Counter(
+    "datapilot_llm_fallbacks_total", "Model fallback attempts", ["task", "reason"]
+)
+LLM_TOKENS = Counter(
+    "datapilot_llm_tokens_total",
+    "Reported model tokens",
+    ["provider", "model", "task", "direction"],
+)
+LLM_COST = Counter(
+    "datapilot_llm_estimated_cost_usd_total",
+    "Estimated model cost",
+    ["provider", "model", "task"],
+)
+LLM_LATENCY = Histogram(
+    "datapilot_llm_duration_seconds", "Model attempt duration", ["provider", "task"]
+)
+MCP_CALLS = Counter("datapilot_mcp_calls_total", "MCP tool calls", ["tool", "status"])
+MCP_LATENCY = Histogram("datapilot_mcp_duration_seconds", "MCP tool duration", ["tool"])
+SQL_REJECTIONS = Counter(
+    "datapilot_sql_rejections_total", "SQL policy rejections", ["code"]
+)
+SQL_EXECUTION = Histogram(
+    "datapilot_sql_execution_seconds", "SQL execution duration", ["status"]
+)
+SQL_TIMEOUTS = Counter("datapilot_sql_timeouts_total", "SQL query timeouts")
+AGENT_RESULTS = Counter(
+    "datapilot_agent_results_total", "Agent terminal outcomes", ["status"]
+)
+AGENT_REPAIRS = Counter("datapilot_agent_repairs_total", "Agent SQL repair attempts")
+
+
+def configure() -> None:
+    """Initialize exporters once without blocking application work."""
+    global _configured, _langfuse
+    if _configured or not settings.observability_enabled:
+        return
+    with _lock:
+        if _configured:
+            return
+        try:
+            provider = TracerProvider(
+                resource=Resource.create({"service.name": "datapilot-backend"})
+            )
+            if settings.otlp_endpoint:
+                from opentelemetry.exporter.otlp.proto.http.trace_exporter import (
+                    OTLPSpanExporter,
+                )
+
+                provider.add_span_processor(
+                    BatchSpanProcessor(
+                        OTLPSpanExporter(endpoint=settings.otlp_endpoint, timeout=3),
+                        max_queue_size=256,
+                        max_export_batch_size=32,
+                        schedule_delay_millis=5000,
+                        export_timeout_millis=3000,
+                    )
+                )
+            trace.set_tracer_provider(provider)
+            if (
+                settings.langfuse_enabled
+                and settings.langfuse_public_key
+                and settings.langfuse_secret_key
+            ):
+                from langfuse import Langfuse
+
+                _langfuse = Langfuse(
+                    public_key=settings.langfuse_public_key.get_secret_value(),
+                    secret_key=settings.langfuse_secret_key.get_secret_value(),
+                    base_url=settings.langfuse_base_url,
+                    tracer_provider=provider,
+                    flush_at=50,
+                    flush_interval=5,
+                    timeout=3,
+                )
+        except Exception:
+            _logger.warning("telemetry_setup_failed")
+        _configured = True
+
+
+def configure_logging() -> None:
+    """Format application logs with correlation fields without touching host logging."""
+    if not settings.observability_enabled:
+        return
+    application_logger = logging.getLogger("app")
+    if any(
+        getattr(handler, "_datapilot_json", False)
+        for handler in application_logger.handlers
+    ):
+        return
+    handler = logging.StreamHandler()
+    handler.setFormatter(JsonLogFormatter())
+    handler._datapilot_json = True
+    application_logger.addHandler(handler)
+    application_logger.setLevel(logging.INFO)
+    application_logger.propagate = False
+
+
+@contextmanager
+def span(name: str, *, generation: bool = False, model: str | None = None):
+    if not settings.observability_enabled:
+        yield None
+        return
+    try:
+        configure()
+        if generation and _langfuse is not None:
+            context = _langfuse.start_as_current_observation(
+                name=name, as_type="generation", model=model
+            )
+        else:
+            context = trace.get_tracer("datapilot").start_as_current_span(
+                name, record_exception=False, set_status_on_exception=False
+            )
+    except Exception:
+        _logger.warning("telemetry_span_failed name=%s", name)
+        context = nullcontext(None)
+    with context as observation:
+        yield observation
+
+
+def current_trace_id() -> str | None:
+    context = trace.get_current_span().get_span_context()
+    return f"{context.trace_id:032x}" if context.is_valid else None
+
+
+def inject_environment(environment: dict[str, str]) -> None:
+    carrier: dict[str, str] = {}
+    propagate.inject(carrier)
+    if "traceparent" in carrier:
+        environment["DATAPILOT_TRACEPARENT"] = carrier["traceparent"]
+    request_id = request_id_var.get()
+    if request_id:
+        environment["DATAPILOT_REQUEST_ID"] = request_id
+
+
+def extracted_context(traceparent: str | None):
+    return propagate.extract({"traceparent": traceparent} if traceparent else {})
+
+
+def record_api(route: str, method: str, status: int, duration: float) -> None:
+    if settings.observability_enabled:
+        API_REQUESTS.labels(route, method, str(status // 100) + "xx").inc()
+        API_LATENCY.labels(route).observe(duration)
+
+
+def record_llm(attempt) -> None:
+    if not settings.observability_enabled:
+        return
+    provider = (
+        attempt.provider
+        if attempt.provider in {"gemini", "openai", "groq"}
+        else "other"
+    )
+    configured_models = {settings.llm_model, settings.openai_model, settings.groq_model}
+    model = attempt.model if attempt.model in configured_models else "other"
+    task = (
+        attempt.task
+        if attempt.task in {"intent", "sql", "repair", "answer"}
+        else "other"
+    )
+    status = attempt.status if attempt.status in {"completed", "failed"} else "failed"
+    LLM_REQUESTS.labels(provider, model, task, status).inc()
+    LLM_LATENCY.labels(provider, task).observe(attempt.latency_ms / 1000)
+    if attempt.reason:
+        reason = (
+            attempt.reason
+            if attempt.reason
+            in {
+                "rate_limit",
+                "timeout",
+                "provider_error",
+                "invalid_model",
+                "malformed_output",
+                "provider_auth",
+            }
+            else "other"
+        )
+        LLM_FAILURES.labels(provider, task, reason).inc()
+    for direction, value in (
+        ("input", attempt.input_tokens),
+        ("output", attempt.output_tokens),
+    ):
+        if value is not None:
+            LLM_TOKENS.labels(provider, model, task, direction).inc(value)
+    if attempt.estimated_cost_usd is not None:
+        LLM_COST.labels(provider, model, task).inc(float(attempt.estimated_cost_usd))
+
+
+def record_fallback(task: str, reason: str) -> None:
+    if settings.observability_enabled:
+        safe_task = task if task in {"intent", "sql", "repair", "answer"} else "other"
+        safe_reason = (
+            reason
+            if reason
+            in {
+                "rate_limit",
+                "timeout",
+                "provider_error",
+                "invalid_model",
+                "malformed_output",
+            }
+            else "other"
+        )
+        LLM_FALLBACKS.labels(safe_task, safe_reason).inc()
+
+
+def record_mcp(tool: str, status: str, duration: float) -> None:
+    if settings.observability_enabled:
+        name = (
+            tool
+            if tool
+            in {
+                "list_tables",
+                "get_database_schema",
+                "get_table_details",
+                "generate_sql",
+                "validate_sql",
+                "execute_safe_query",
+                "ask_database",
+            }
+            else "other"
+        )
+        MCP_CALLS.labels(
+            name, status if status in {"completed", "failed"} else "failed"
+        ).inc()
+        MCP_LATENCY.labels(name).observe(duration)
+
+
+def record_sql_rejection(code: str) -> None:
+    if settings.observability_enabled:
+        permitted = {
+            "INVALID_SQL",
+            "MULTIPLE_STATEMENTS",
+            "FORBIDDEN_OPERATION",
+            "FORBIDDEN_FUNCTION",
+            "UNKNOWN_TABLE",
+            "RESTRICTED_TABLE",
+            "UNKNOWN_COLUMN",
+            "RESTRICTED_COLUMN",
+            "AMBIGUOUS_COLUMN",
+            "UNSUPPORTED_SYNTAX",
+        }
+        SQL_REJECTIONS.labels(code if code in permitted else "other").inc()
+
+
+def record_execution(status: str, duration: float) -> None:
+    if settings.observability_enabled:
+        SQL_EXECUTION.labels(
+            status if status in {"completed", "failed", "timeout"} else "failed"
+        ).observe(duration)
+        if status == "timeout":
+            SQL_TIMEOUTS.inc()
+
+
+def record_agent(status: str, repairs: int) -> None:
+    if settings.observability_enabled:
+        allowed = {
+            "completed",
+            "clarification_required",
+            "unsupported",
+            "cannot_answer",
+            "rejected",
+            "failed",
+            "timeout",
+            "budget_exceeded",
+        }
+        AGENT_RESULTS.labels(status if status in allowed else "failed").inc()
+        if repairs:
+            AGENT_REPAIRS.inc(repairs)
+
+
+def metrics_payload() -> tuple[bytes, str]:
+    return generate_latest(), CONTENT_TYPE_LATEST
+
+
+class JsonLogFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        return json.dumps(
+            {
+                "level": record.levelname,
+                "logger": record.name,
+                "message": record.getMessage(),
+                "request_id": request_id_var.get(),
+                "trace_id": current_trace_id(),
+            },
+            ensure_ascii=False,
+        )

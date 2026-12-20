@@ -14,6 +14,7 @@ from pydantic import BaseModel, ValidationError
 from app.core.config import Settings, settings
 from app.gemini_provider import GeminiProvider
 from app.llm import GenerationFailure, GenerationPrompt
+from app.observability import record_fallback, record_llm, span
 from app.query_schemas import ModelDraft, ProviderResult, TokenUsage
 
 Response = TypeVar("Response", bound=BaseModel)
@@ -219,6 +220,7 @@ class LLMRouter:
     ) -> tuple[Response, str, TokenUsage | None]:
         last: GenerationFailure | None = None
         configured = 0
+        fallback_reason: str | None = None
         for provider in self._chain():
             if provider not in {"gemini", "openai", "groq"}:
                 raise GenerationFailure(
@@ -230,43 +232,77 @@ class LLMRouter:
             configured += 1
             if configured > self.config.llm_max_attempts:
                 break
+            if fallback_reason:
+                record_fallback(self.task, fallback_reason)
             started = perf_counter()
-            try:
-                parsed, actual_model, usage = await asyncio.wait_for(
-                    self._request(provider, key, model, prompt, response_schema),
-                    timeout=self.config.llm_timeout_seconds,
-                )
-            except Exception as error:
-                category = _category(error)
-                self.attempts.append(
-                    ModelAttempt(
-                        self.task,
-                        provider,
-                        model,
-                        "failed",
-                        round((perf_counter() - started) * 1000, 2),
-                        None,
-                        None,
-                        None,
-                        category,
+            error: Exception | None = None
+            with span("llm." + self.task, generation=True, model=model) as observation:
+                try:
+                    parsed, actual_model, usage = await asyncio.wait_for(
+                        self._request(provider, key, model, prompt, response_schema),
+                        timeout=self.config.llm_timeout_seconds,
                     )
+                except Exception as failure:
+                    error = failure
+                else:
+                    price = self._price(provider, model, usage)
+                    if observation is not None:
+                        try:
+                            if hasattr(observation, "update"):
+                                observation.update(
+                                    usage_details={
+                                        key: value
+                                        for key, value in {
+                                            "input": usage.input_tokens
+                                            if usage
+                                            else None,
+                                            "output": usage.output_tokens
+                                            if usage
+                                            else None,
+                                        }.items()
+                                        if value is not None
+                                    },
+                                    cost_details={"total": float(price)}
+                                    if price is not None
+                                    else None,
+                                )
+                            else:
+                                observation.set_attribute("llm.provider", provider)
+                                observation.set_attribute("llm.task", self.task)
+                        except Exception:
+                            pass
+            if error is not None:
+                category = _category(error)
+                attempt = ModelAttempt(
+                    self.task,
+                    provider,
+                    model,
+                    "failed",
+                    round((perf_counter() - started) * 1000, 2),
+                    None,
+                    None,
+                    None,
+                    category,
                 )
+                self.attempts.append(attempt)
+                record_llm(attempt)
                 last = GenerationFailure(category, "Provider request failed")
                 if category not in RETRYABLE:
                     raise last from None
+                fallback_reason = category
                 continue
-            self.attempts.append(
-                ModelAttempt(
-                    self.task,
-                    provider,
-                    actual_model,
-                    "completed",
-                    round((perf_counter() - started) * 1000, 2),
-                    usage.input_tokens if usage else None,
-                    usage.output_tokens if usage else None,
-                    self._price(provider, model, usage),
-                )
+            attempt = ModelAttempt(
+                self.task,
+                provider,
+                actual_model,
+                "completed",
+                round((perf_counter() - started) * 1000, 2),
+                usage.input_tokens if usage else None,
+                usage.output_tokens if usage else None,
+                price,
             )
+            self.attempts.append(attempt)
+            record_llm(attempt)
             return parsed, actual_model, usage
         raise last or GenerationFailure(
             "missing_credentials", "No configured provider is available"

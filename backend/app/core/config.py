@@ -99,6 +99,25 @@ class Settings(BaseSettings):
     agent_allow_external_results: bool = Field(
         default=False, validation_alias="AGENT_ALLOW_EXTERNAL_RESULTS"
     )
+    observability_enabled: bool = Field(
+        default=True, validation_alias="OBSERVABILITY_ENABLED"
+    )
+    langfuse_enabled: bool = Field(default=False, validation_alias="LANGFUSE_ENABLED")
+    langfuse_public_key: SecretStr | None = Field(
+        default=None, validation_alias="LANGFUSE_PUBLIC_KEY"
+    )
+    langfuse_secret_key: SecretStr | None = Field(
+        default=None, validation_alias="LANGFUSE_SECRET_KEY"
+    )
+    langfuse_base_url: str | None = Field(
+        default=None, validation_alias="LANGFUSE_BASE_URL"
+    )
+    otlp_endpoint: str | None = Field(
+        default=None, validation_alias="OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"
+    )
+    metrics_bearer_token: SecretStr | None = Field(
+        default=None, validation_alias="METRICS_BEARER_TOKEN"
+    )
 
     model_config = SettingsConfigDict(
         env_prefix="DATAPILOT_", env_file=BACKEND_DIR / ".env"
