@@ -1,17 +1,101 @@
 """FastAPI application entry point."""
 
+import hmac
+from time import perf_counter
+from uuid import uuid4
+
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from app.api.agent import router as agent_router
 from app.api.database import router as database_router
 from app.api.query import router as query_router
 from app.core.config import settings
+from app.observability import (
+    current_trace_id,
+    metrics_payload,
+    record_api,
+    request_id_var,
+    span,
+)
 
 app = FastAPI(title=settings.app_name)
 app.include_router(database_router)
 app.include_router(query_router)
 app.include_router(agent_router)
+
+
+@app.middleware("http")
+async def observe_request(request: Request, call_next):
+    request_id = str(uuid4())
+    token = request_id_var.set(request_id)
+    started = perf_counter()
+    known = {
+        "/health",
+        "/metrics",
+        "/openapi.json",
+        "/api/v1/database/health",
+        "/api/v1/database/schema",
+        "/api/v1/database/tables",
+        "/api/v1/query/generate",
+        "/api/v1/query/validate",
+        "/api/v1/query/ask",
+        "/api/v1/agent/ask",
+    }
+    path = request.url.path
+    route = (
+        path
+        if path in known
+        else (
+            "/api/v1/database/tables/{table_name}"
+            if path.startswith("/api/v1/database/tables/")
+            else "other"
+        )
+    )
+    try:
+        with span("api.request") as observation:
+            if observation is not None:
+                observation.set_attribute("http.route", route)
+                observation.set_attribute("http.request.method", request.method)
+                observation.set_attribute("datapilot.request_id", request_id)
+            response = await call_next(request)
+            if observation is not None:
+                observation.set_attribute(
+                    "http.response.status_code", response.status_code
+                )
+            response.headers["X-Request-ID"] = request_id
+            trace_id = current_trace_id()
+            if trace_id:
+                response.headers["X-Trace-ID"] = trace_id
+            return response
+    except Exception:
+        record_api(route, request.method, 500, perf_counter() - started)
+        raise
+    finally:
+        if "response" in locals() and route != "/metrics":
+            record_api(
+                route, request.method, response.status_code, perf_counter() - started
+            )
+        request_id_var.reset(token)
+
+
+@app.get("/metrics", include_in_schema=False)
+def prometheus_metrics(request: Request) -> Response:
+    configured = settings.metrics_bearer_token
+    if configured:
+        supplied = request.headers.get("Authorization", "")
+        expected = "Bearer " + configured.get_secret_value()
+        permitted = hmac.compare_digest(supplied, expected)
+    else:
+        permitted = request.client is not None and request.client.host in {
+            "127.0.0.1",
+            "::1",
+            "localhost",
+        }
+    if not permitted or not settings.observability_enabled:
+        return Response(status_code=403)
+    body, content_type = metrics_payload()
+    return Response(content=body, media_type=content_type)
 
 
 @app.middleware("http")
