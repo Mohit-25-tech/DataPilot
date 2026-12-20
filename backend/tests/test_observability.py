@@ -4,6 +4,7 @@ import json
 import logging
 from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 from opentelemetry import context, trace
 from pydantic import SecretStr
@@ -50,6 +51,15 @@ def test_request_trace_and_context_propagation():
                 context.detach(attachment)
         finally:
             request_id_var.reset(token)
+
+
+def test_unexpected_exception_is_not_captured_in_trace():
+    observation = None
+    with pytest.raises(ValueError, match="sensitive-sql-text"):
+        with span("test.failure") as observation:
+            raise ValueError("sensitive-sql-text")
+    assert observation is not None
+    assert observation.events == ()
 
 
 def test_metrics_access_and_request_correlation(monkeypatch):

@@ -141,7 +141,9 @@ def span(name: str, *, generation: bool = False, model: str | None = None):
                 name=name, as_type="generation", model=model
             )
         else:
-            context = trace.get_tracer("datapilot").start_as_current_span(name)
+            context = trace.get_tracer("datapilot").start_as_current_span(
+                name, record_exception=False, set_status_on_exception=False
+            )
     except Exception:
         _logger.warning("telemetry_span_failed name=%s", name)
         context = nullcontext(None)
