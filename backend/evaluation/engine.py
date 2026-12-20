@@ -347,6 +347,8 @@ def write_reports(report, directory: Path):
     )
     lines.extend(["", "## Failed cases", ""])
     lines.extend(f"- {item['id']}: {item['code']}" for item in report["failures"])
+    if not report["failures"]:
+        lines.append("None.")
     (directory / "report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 

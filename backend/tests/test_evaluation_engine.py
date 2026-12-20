@@ -163,6 +163,7 @@ def test_provider_attribution_and_regression_detection(tmp_path: Path):
     assert json.loads((tmp_path / "report.json").read_text())["mode"] == "isolated"
     assert "case-1" in (tmp_path / "cases.csv").read_text()
     assert "DataPilot benchmark" in (tmp_path / "report.md").read_text()
+    assert "None." in (tmp_path / "report.md").read_text()
     assert regressions(
         {"overall": {"result_correctness": 0.7}},
         {"overall": {"result_correctness": 0.9}},
