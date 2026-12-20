@@ -89,6 +89,10 @@ class QueryExecutionService:
     def execute(
         self, sql: str, *, request_id: str
     ) -> tuple[ValidationResult, QueryRows, float]:
+        from opentelemetry import trace
+
+        from app.observability import record_execution
+
         try:
             schema: SchemaResponse = self.schema_loader()
         except (
@@ -106,6 +110,7 @@ class QueryExecutionService:
             raise GuardrailRejected(validation)
         engine = create_readonly_engine(self.database_url)
         started = perf_counter()
+        execution_span = trace.get_tracer("datapilot").start_span("sql.execute")
         timed_out = False
         try:
             with engine.connect() as connection:
@@ -185,6 +190,11 @@ class QueryExecutionService:
                     raw.set_progress_handler(None, 0)
                     raw.set_authorizer(None)
         except ExecutionFailure as exc:
+            record_execution(
+                "timeout" if exc.code == "QUERY_TIMEOUT" else "failed",
+                perf_counter() - started,
+            )
+            execution_span.set_attribute("sql.execution.code", exc.code)
             logger.warning(
                 "query_execution_failed request_id=%s code=%s latency_ms=%s",
                 request_id,
@@ -206,6 +216,11 @@ class QueryExecutionService:
                 if too_big
                 else "EXECUTION_FAILED"
             )
+            record_execution(
+                "timeout" if code == "QUERY_TIMEOUT" else "failed",
+                perf_counter() - started,
+            )
+            execution_span.set_attribute("sql.execution.code", code)
             logger.warning(
                 "query_execution_failed request_id=%s code=%s latency_ms=%s",
                 request_id,
@@ -220,7 +235,9 @@ class QueryExecutionService:
             raise ExecutionFailure(code, message) from exc
         finally:
             engine.dispose()
+            execution_span.end()
         elapsed_ms = round((perf_counter() - started) * 1000, 2)
+        record_execution("completed", elapsed_ms / 1000)
         result = QueryRows(
             columns=columns,
             rows=rows,

@@ -102,18 +102,29 @@ def _failure_code(exc: Exception) -> str:
 async def _invoke(name: str, operation: Callable[[], Awaitable[Result]]) -> Result:
     request_id = str(uuid4())
     started = perf_counter()
-    try:
-        result = await operation()
-    except Exception as exc:
-        code = _failure_code(exc)
-        logger.warning(
-            "mcp_tool request_id=%s tool=%s outcome=failed code=%s duration_ms=%.2f",
-            request_id,
-            name,
-            code,
-            (perf_counter() - started) * 1000,
-        )
-        raise ToolError(code) from None
+    from app.observability import span
+
+    with span("mcp.server_tool") as observation:
+        if observation:
+            observation.set_attribute("mcp.tool.name", name)
+        try:
+            result = await operation()
+        except Exception as exc:
+            if observation:
+                observation.set_attribute("mcp.tool.status", "failed")
+                observation.set_attribute("mcp.tool.error_code", _failure_code(exc))
+            code = _failure_code(exc)
+            logger.warning(
+                "mcp_tool request_id=%s tool=%s outcome=failed "
+                "code=%s duration_ms=%.2f",
+                request_id,
+                name,
+                code,
+                (perf_counter() - started) * 1000,
+            )
+            raise ToolError(code) from None
+        if observation:
+            observation.set_attribute("mcp.tool.status", "completed")
     reason = None
     if isinstance(result, ValidationResult) and result.violations:
         reason = result.violations[0].code
