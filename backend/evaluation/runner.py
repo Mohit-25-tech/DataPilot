@@ -184,9 +184,8 @@ def isolated_database(case, *, provider=None):
                     setattr(settings, f"llm_{task}_route", provider)
                     os.environ[f"LLM_{task.upper()}_ROUTE"] = provider
             yield settings.database_url
-            if hashlib.sha256(database.read_bytes()).digest() != before:
-                raise RuntimeError(f"Database integrity changed in {case['id']}")
         finally:
+            changed = hashlib.sha256(database.read_bytes()).digest() != before
             for name, value in previous.items():
                 setattr(settings, name, value)
             for key, value in previous_env.items():
@@ -194,6 +193,8 @@ def isolated_database(case, *, provider=None):
                     os.environ.pop(key, None)
                 else:
                     os.environ[key] = value
+            if changed:
+                raise RuntimeError(f"Database integrity changed in {case['id']}")
 
 
 async def run_case(case, *, mode="offline", provider=None):
@@ -220,6 +221,8 @@ async def run_case(case, *, mode="offline", provider=None):
 def load_cases(category=None):
     dataset = json.loads(OUTPUT.read_text(encoding="utf-8"))
     cases = dataset["cases"]
+    if category and category not in {case["category"] for case in cases}:
+        raise ValueError("Unknown benchmark category")
     return dataset["version"], [
         case for case in cases if category is None or case["category"] == category
     ]
@@ -243,7 +246,7 @@ async def run(args):
     if args.live:
         if not args.authorize_paid_api:
             raise ValueError("Live evaluation requires --authorize-paid-api")
-        if not args.max_requests or not args.max_seconds or not args.max_cost_usd:
+        if args.max_requests <= 0 or args.max_seconds <= 0 or args.max_cost_usd <= 0:
             raise ValueError(
                 "Live evaluation requires positive request, time, and cost budgets"
             )

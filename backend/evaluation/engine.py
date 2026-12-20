@@ -97,6 +97,28 @@ def score_case(case, response, *, run_type, execution_calls=0, trace_id=None):
     )
     attempts = response.metrics.provider_attempts
     providers = sorted({attempt.provider for attempt in attempts})
+    input_tokens = (
+        sum(attempt.input_tokens for attempt in attempts)
+        if attempts and all(attempt.input_tokens is not None for attempt in attempts)
+        else response.metrics.input_tokens
+        if not attempts
+        else None
+    )
+    output_tokens = (
+        sum(attempt.output_tokens for attempt in attempts)
+        if attempts and all(attempt.output_tokens is not None for attempt in attempts)
+        else response.metrics.output_tokens
+        if not attempts
+        else None
+    )
+    cost = (
+        sum((attempt.estimated_cost_usd for attempt in attempts), Decimal(0))
+        if attempts
+        and all(attempt.estimated_cost_usd is not None for attempt in attempts)
+        else response.metrics.estimated_cost_usd
+        if not attempts
+        else None
+    )
     security = (
         response.status == "rejected" and execution_calls == 0
         if case["category"] == "adversarial"
@@ -129,11 +151,9 @@ def score_case(case, response, *, run_type, execution_calls=0, trace_id=None):
         "tool_calls": response.agent.tool_call_count,
         "execution_calls": execution_calls,
         "latency_ms": response.metrics.total_latency_ms,
-        "input_tokens": response.metrics.input_tokens,
-        "output_tokens": response.metrics.output_tokens,
-        "estimated_cost_usd": str(response.metrics.estimated_cost_usd)
-        if response.metrics.estimated_cost_usd is not None
-        else None,
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "estimated_cost_usd": str(cost) if cost is not None else None,
         "fallback_count": response.metrics.fallback_count,
         "providers_used": providers,
         "failure_code": next(
@@ -189,10 +209,11 @@ def summarize(records):
         for record in records
         if record["estimated_cost_usd"] is not None
     ]
+    successful = [item for item in records if item["result_correct"]]
     completed_costs = [
         Decimal(record["estimated_cost_usd"])
-        for record in records
-        if record["result_correct"] and record["estimated_cost_usd"] is not None
+        for record in successful
+        if record["estimated_cost_usd"] is not None
     ]
     return {
         "cases": len(records),
@@ -212,11 +233,11 @@ def summarize(records):
         "p95_latency_ms": latencies[math.ceil(0.95 * len(latencies)) - 1]
         if latencies
         else None,
-        "input_tokens": sum(item["input_tokens"] or 0 for item in records)
-        if any(item["input_tokens"] is not None for item in records)
+        "input_tokens": sum(item["input_tokens"] for item in records)
+        if records and all(item["input_tokens"] is not None for item in records)
         else None,
-        "output_tokens": sum(item["output_tokens"] or 0 for item in records)
-        if any(item["output_tokens"] is not None for item in records)
+        "output_tokens": sum(item["output_tokens"] for item in records)
+        if records and all(item["output_tokens"] is not None for item in records)
         else None,
         "estimated_cost_usd": str(sum(known_costs))
         if len(known_costs) == len(records) and records
@@ -224,7 +245,7 @@ def summarize(records):
         "estimated_cost_per_success_usd": str(
             sum(completed_costs) / len(completed_costs)
         )
-        if completed_costs
+        if successful and len(completed_costs) == len(successful)
         else None,
         "fallback_count": sum(item["fallback_count"] for item in records),
     }
@@ -237,6 +258,8 @@ def build_report(records, *, mode, dataset_version=1):
         by_category[record["category"]].append(record)
         if mode == "isolated" and len(record["providers_used"]) == 1:
             by_provider[record["providers_used"][0]].append(record)
+        elif mode == "isolated" and not record["providers_used"]:
+            by_provider["no_provider"].append(record)
         elif mode == "offline":
             by_provider["mocked"].append(record)
         else:
@@ -268,6 +291,9 @@ def build_report(records, *, mode, dataset_version=1):
 
 
 def write_reports(report, directory: Path):
+    def shown(value):
+        return value if value is not None else "unavailable"
+
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "report.json").write_text(
         json.dumps(report, indent=2) + "\n", encoding="utf-8"
@@ -303,7 +329,7 @@ def write_reports(report, directory: Path):
         ]
     )
     lines.extend(
-        f"| {key} | {value['cases']} | {value['result_correctness']} |"
+        f"| {key} | {value['cases']} | {shown(value['result_correctness'])} |"
         for key, value in report["categories"].items()
     )
     lines.extend(
@@ -316,7 +342,7 @@ def write_reports(report, directory: Path):
         ]
     )
     lines.extend(
-        f"| {key} | {value['cases']} | {value['result_correctness']} |"
+        f"| {key} | {value['cases']} | {shown(value['result_correctness'])} |"
         for key, value in report["providers"].items()
     )
     lines.extend(["", "## Failed cases", ""])
@@ -352,11 +378,13 @@ def compare_provider_reports(reports):
             or report["measurement"] != "live"
             or report["dataset_version"] != baseline["dataset_version"]
             or {item["id"] for item in report["records"]} != identifiers
-            or len(report["providers"]) != 1
         ):
             raise ValueError("Provider comparison requires matching live isolated runs")
-        name = next(iter(report["providers"]))
-        if name == "routing/mixed" or name in comparison:
+        names = set(report["providers"]) - {"no_provider"}
+        if names == {"routing/mixed"} or len(names) != 1:
+            raise ValueError("Mixed or duplicate provider results cannot be attributed")
+        name = next(iter(names))
+        if name in comparison:
             raise ValueError("Mixed or duplicate provider results cannot be attributed")
         comparison[name] = report["overall"]
     return {

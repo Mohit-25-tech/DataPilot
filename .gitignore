@@ -37,3 +37,6 @@ Thumbs.db
 
 # Local monitoring scrape credential
 monitoring/secrets/
+
+# Generated benchmark artifacts
+evaluation-reports/
