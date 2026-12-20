@@ -12,6 +12,7 @@ from app.api.database import router as database_router
 from app.api.query import router as query_router
 from app.core.config import settings
 from app.observability import (
+    configure_logging,
     current_trace_id,
     metrics_payload,
     record_api,
@@ -20,6 +21,7 @@ from app.observability import (
 )
 
 app = FastAPI(title=settings.app_name)
+configure_logging()
 app.include_router(database_router)
 app.include_router(query_router)
 app.include_router(agent_router)

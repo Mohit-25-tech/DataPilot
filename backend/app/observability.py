@@ -111,6 +111,24 @@ def configure() -> None:
         _configured = True
 
 
+def configure_logging() -> None:
+    """Format application logs with correlation fields without touching host logging."""
+    if not settings.observability_enabled:
+        return
+    application_logger = logging.getLogger("app")
+    if any(
+        getattr(handler, "_datapilot_json", False)
+        for handler in application_logger.handlers
+    ):
+        return
+    handler = logging.StreamHandler()
+    handler.setFormatter(JsonLogFormatter())
+    handler._datapilot_json = True
+    application_logger.addHandler(handler)
+    application_logger.setLevel(logging.INFO)
+    application_logger.propagate = False
+
+
 @contextmanager
 def span(name: str, *, generation: bool = False, model: str | None = None):
     if not settings.observability_enabled:
