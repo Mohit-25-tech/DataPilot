@@ -306,6 +306,26 @@ def metrics_payload() -> tuple[bytes, str]:
     return generate_latest(), CONTENT_TYPE_LATEST
 
 
+def publish_evaluation_score(
+    trace_id: str, name: str, value: float, case_id: str
+) -> None:
+    """Attach safe benchmark scores to an existing trace when Langfuse is enabled."""
+    if not settings.observability_enabled or not settings.langfuse_enabled:
+        return
+    try:
+        configure()
+        if _langfuse is not None:
+            _langfuse.create_score(
+                trace_id=trace_id,
+                name="evaluation." + name,
+                value=value,
+                data_type="NUMERIC",
+                metadata={"case_id": case_id},
+            )
+    except Exception:
+        _logger.warning("evaluation_score_export_failed")
+
+
 class JsonLogFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         return json.dumps(

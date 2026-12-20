@@ -42,6 +42,8 @@ Phase 6 adds task-specific routing and bounded fallback across the official Gemi
 
 Phase 7 adds correlated traces and JSON logs, bounded Prometheus metrics at protected `/metrics`, and optional Langfuse and OTLP export. Four importable Grafana dashboards and a local Prometheus/Grafana Compose stack live under `monitoring/`. No monitoring credentials are required to run the API. Read the [observability architecture and local setup guide](docs/observability-architecture.md) for privacy controls, token setup, dashboard verification, and limits.
 
+Phase 8 adds a versioned 105-case Chinook benchmark and a deterministic offline runner that exercises the LangGraph agent, SQL validation, repair, and read-only execution. Run `.\.venv\Scripts\python.exe -m evaluation.runner --output ../evaluation-reports/latest` from `backend` after setting up Chinook. Live Gemini, OpenAI, and Groq benchmarking requires explicit `--live --authorize-paid-api` and configured budgets. Reports are written as JSON, CSV, and Markdown. See the [evaluation architecture guide](docs/evaluation-architecture.md) for scoring, provider comparisons, security tests, and commands.
+
 In a second PowerShell window, run the checks from `backend`:
 
 ```powershell
