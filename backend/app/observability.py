@@ -199,6 +199,24 @@ def record_llm(attempt) -> None:
         LLM_COST.labels(provider, model, task).inc(float(attempt.estimated_cost_usd))
 
 
+def record_fallback(task: str, reason: str) -> None:
+    if settings.observability_enabled:
+        safe_task = task if task in {"intent", "sql", "repair", "answer"} else "other"
+        safe_reason = (
+            reason
+            if reason
+            in {
+                "rate_limit",
+                "timeout",
+                "provider_error",
+                "invalid_model",
+                "malformed_output",
+            }
+            else "other"
+        )
+        LLM_FALLBACKS.labels(safe_task, safe_reason).inc()
+
+
 def record_mcp(tool: str, status: str, duration: float) -> None:
     if settings.observability_enabled:
         name = (
