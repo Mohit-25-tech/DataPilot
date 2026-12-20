@@ -40,6 +40,8 @@ Phase 5 adds a bounded LangGraph agent at `POST /api/v1/agent/ask`. It discovers
 
 Phase 6 adds task-specific routing and bounded fallback across the official Gemini, OpenAI, and Groq SDKs. Existing Gemini-only configuration still works. Set provider keys and model identifiers in the ignored `backend/.env`, then optionally set `LLM_INTENT_ROUTE`, `LLM_SQL_ROUTE`, `LLM_REPAIR_ROUTE`, and `LLM_ANSWER_ROUTE` to ordered provider lists such as `gemini,openai,groq`. `LLM_MAX_ATTEMPTS` bounds attempts per task. SQL and agent responses expose provider attempts, token usage, fallback counts, and estimated cost when pricing is configured. See the [LLM routing architecture guide](docs/llm-routing-architecture.md) for configuration, failure behavior, pricing format, tests, and limits.
 
+Phase 7 adds correlated traces and JSON logs, bounded Prometheus metrics at protected `/metrics`, and optional Langfuse and OTLP export. Four importable Grafana dashboards and a local Prometheus/Grafana Compose stack live under `monitoring/`. No monitoring credentials are required to run the API. Read the [observability architecture and local setup guide](docs/observability-architecture.md) for privacy controls, token setup, dashboard verification, and limits.
+
 In a second PowerShell window, run the checks from `backend`:
 
 ```powershell

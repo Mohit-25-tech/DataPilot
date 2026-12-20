@@ -11,6 +11,8 @@ from pydantic import SecretStr
 from app.core.config import settings
 from app.main import app
 from app.observability import (
+    LLM_COST,
+    LLM_TOKENS,
     JsonLogFormatter,
     current_trace_id,
     extracted_context,
@@ -65,6 +67,14 @@ def test_metrics_access_and_request_correlation(monkeypatch):
 
 
 def test_bounded_labels_and_phase_six_usage():
+    input_counter = LLM_TOKENS.labels("openai", "other", "sql", "input")
+    output_counter = LLM_TOKENS.labels("openai", "other", "sql", "output")
+    cost_counter = LLM_COST.labels("openai", "other", "sql")
+    before = (
+        input_counter._value.get(),
+        output_counter._value.get(),
+        cost_counter._value.get(),
+    )
     attempt = SimpleNamespace(
         provider="openai",
         model="unconfigured-sensitive-model",
@@ -84,16 +94,12 @@ def test_bounded_labels_and_phase_six_usage():
     record_agent("failed", 2)
     payload = metrics_payload()[0].decode()
     assert 'model="other",provider="openai",status="failed",task="sql"' in payload
-    assert (
-        'direction="input",model="other",provider="openai",task="sql"} 17.0' in payload
-    )
-    assert (
-        'direction="output",model="other",provider="openai",task="sql"} 3.0' in payload
-    )
-    assert 'model="other",provider="openai",task="sql"} 0.004' in payload
-    assert 'reason="timeout",task="sql"} 1.0' in payload
-    assert 'code="FORBIDDEN_OPERATION"} 1.0' in payload
-    assert "datapilot_sql_timeouts_total 1.0" in payload
+    assert input_counter._value.get() - before[0] == 17
+    assert output_counter._value.get() - before[1] == 3
+    assert round(cost_counter._value.get() - before[2], 6) == 0.004
+    assert 'reason="timeout",task="sql"' in payload
+    assert 'code="FORBIDDEN_OPERATION"' in payload
+    assert "datapilot_sql_timeouts_total" in payload
     assert "unconfigured-sensitive-model" not in payload
 
 

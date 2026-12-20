@@ -1,0 +1,9 @@
+{
+  "uid": "datapilot-application", "title": "DataPilot Application Health", "tags": ["datapilot"],
+  "schemaVersion": 41, "version": 1, "refresh": "15s", "time": {"from": "now-1h", "to": "now"},
+  "panels": [
+    {"id": 1, "title": "API requests per second", "type": "timeseries", "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "datapilot-prometheus"}, "targets": [{"expr": "sum by (route) (rate(datapilot_api_requests_total[5m]))", "refId": "A"}]},
+    {"id": 2, "title": "API error rate", "type": "timeseries", "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8}, "datasource": {"type": "prometheus", "uid": "datapilot-prometheus"}, "targets": [{"expr": "sum(rate(datapilot_api_requests_total{status=~\"5xx|4xx\"}[5m])) / clamp_min(sum(rate(datapilot_api_requests_total[5m])), 0.001)", "refId": "A"}]},
+    {"id": 3, "title": "API p95 latency", "type": "timeseries", "gridPos": {"x": 0, "y": 8, "w": 24, "h": 8}, "datasource": {"type": "prometheus", "uid": "datapilot-prometheus"}, "targets": [{"expr": "histogram_quantile(0.95, sum by (le, route) (rate(datapilot_api_duration_seconds_bucket[5m])))", "refId": "A"}]}
+  ]
+}
