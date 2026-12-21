@@ -54,21 +54,23 @@ In a second PowerShell window, run the checks from `backend`:
 
 ## Frontend
 
+Phase 9 replaces the Vite placeholder with a Next.js App Router dashboard. Start the backend first; the frontend uses a same-origin server proxy for the existing FastAPI endpoints. The app listens on port 3001 so it can run beside the Phase 7 Grafana example on port 3000.
+
 ```powershell
 cd frontend
 npm ci
-Copy-Item .env.example .env
+if (!(Test-Path .env.local)) { Copy-Item .env.example .env.local }
 npm run dev
 ```
 
-Open the URL printed by Vite, normally <http://localhost:5173>. The frontend runs independently of the backend. To check its production build, run `npm run build` from `frontend`.
+Open <http://127.0.0.1:3001>. The dashboard displays unavailable states when the backend or optional monitoring data is not configured. To check the frontend, run `npm run lint`, `npm run typecheck`, `npm test`, `npm run test:e2e`, and `npm run build` from `frontend`.
 
-Only variables prefixed with `VITE_` are exposed to browser code. Do not put secrets in frontend environment files.
+Only `NEXT_PUBLIC_` variables are exposed to browser code. Keep `BACKEND_METRICS_TOKEN` and other server settings in ignored `.env.local`. See the [frontend architecture and startup guide](docs/frontend-architecture.md) for API integration, data handling, screenshots, and verification steps.
 
 ## Project layout
 
 - `backend/`: FastAPI application, settings, and tests
-- `frontend/`: React and TypeScript application
+- `frontend/`: Next.js App Router, TypeScript, and Tailwind application
 - `docs/`: project overview
 - `infrastructure/`: future infrastructure documentation
 - `.github/workflows/`: reserved for future CI workflows
