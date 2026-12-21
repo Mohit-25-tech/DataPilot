@@ -27,6 +27,10 @@ build/
 # Node and Vite
 node_modules/
 frontend/dist/
+frontend/.next/
+frontend/coverage/
+frontend/test-results/
+frontend/playwright-report/
 *.tsbuildinfo
 
 # Editor and OS
