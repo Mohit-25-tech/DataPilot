@@ -71,6 +71,12 @@ async function forward(request: NextRequest, context: { params: Promise<{ path: 
   const { path } = await context.params
   const target = path.join('/')
   if (!allowed(target, request.method)) return NextResponse.json({ detail: { message: 'Route not available.' } }, { status: 404 })
+  if (['POST', 'PATCH', 'DELETE'].includes(request.method)) {
+    const origin = request.headers.get('origin')
+    if (origin && origin !== request.nextUrl.origin) {
+      return NextResponse.json({ detail: { message: 'Cross-origin request rejected.' } }, { status: 403 })
+    }
+  }
   const session = await authenticatedSession()
   if (!session) return NextResponse.json({ detail: { message: 'Authentication required.' } }, { status: 401 })
   const base = process.env.BACKEND_URL || 'http://127.0.0.1:8000'

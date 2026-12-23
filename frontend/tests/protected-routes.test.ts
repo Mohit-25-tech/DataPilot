@@ -52,5 +52,8 @@ it('allowlists connections routes and forwards validated connection_id only', as
   const histReq = new NextRequest('http://localhost:3001/api/backend/api/v1/workspace/history?q=sales&limit=10&evil=drop')
   expect((await backendGet(histReq, { params: Promise.resolve({ path: ['api', 'v1', 'workspace', 'history'] }) })).status).toBe(200)
   expect(fetcher.mock.calls[4][0]).toBe('http://127.0.0.1:8000/api/v1/workspace/history?limit=10&q=sales')
+
+  const csrfReq = new NextRequest('http://localhost:3001/api/backend/api/v1/connections', { method: 'POST', headers: { origin: 'https://evil.example' }, body: '{}' })
+  expect((await backendPost(csrfReq, { params: Promise.resolve({ path: ['api', 'v1', 'connections'] }) })).status).toBe(403)
   vi.unstubAllGlobals()
 })
