@@ -4,13 +4,15 @@ import { useEffect, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Activity, Database, LockKeyhole, Moon, Server, Sun, UserCheck } from 'lucide-react'
 import { api } from '@/lib/api'
+import { useActiveConnection } from '@/components/providers'
 import type { AccountProfile } from '@/lib/types'
 import { Badge } from '@/components/ui/badge'
 
 export function Settings() {
   const queryClient = useQueryClient()
+  const { activeConnectionId } = useActiveConnection()
   const backend = useQuery({ queryKey: ['health'], queryFn: ({ signal }) => api.health(signal) })
-  const database = useQuery({ queryKey: ['database-health'], queryFn: ({ signal }) => api.databaseHealth(signal) })
+  const database = useQuery({ queryKey: ['database-health', activeConnectionId], queryFn: ({ signal }) => api.databaseHealth(signal, activeConnectionId) })
   const account = useQuery({ queryKey: ['account'], queryFn: ({ signal }) => api.account(signal), retry: false })
   const [theme, setTheme] = useState<'dark' | 'light'>('dark')
   useEffect(() => { const id = window.setTimeout(() => setTheme(document.documentElement.classList.contains('light') ? 'light' : 'dark'), 0); return () => window.clearTimeout(id) }, [])
