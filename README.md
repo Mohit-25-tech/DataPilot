@@ -60,6 +60,8 @@ Phase 11 adds user-owned, read-only PostgreSQL analytics connections alongside C
 
 Phase 12 adds private persistent workspaces: query history, saved queries (re-validated on every execute), saved visualizations, personal dashboards with bounded refresh, and persisted user preferences (`preferred_connection_id`, `default_chart_type`, `theme`). See [Phase 12 personal workspaces](docs/personal-workspaces-architecture.md).
 
+Phase 13 documents the end-to-end testing, SQL/application security audit, observability checks, dependency audit, and local performance baseline. See [Phase 13 verification report](docs/phase-13-verification.md).
+
 ```powershell
 cd frontend
 npm ci

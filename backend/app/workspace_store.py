@@ -359,8 +359,17 @@ def list_query_history(
         "offset": max(0, offset),
     }
     if q and q.strip():
-        clauses.append("(question ILIKE :q OR COALESCE(sql_text, '') ILIKE :q)")
-        params["q"] = f"%{q.strip()[:120]}%"
+        escaped = (
+            q.strip()[:120]
+            .replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+        )
+        clauses.append(
+            "(question ILIKE :q ESCAPE '\\' "
+            "OR COALESCE(sql_text, '') ILIKE :q ESCAPE '\\')"
+        )
+        params["q"] = f"%{escaped}%"
     if connection_id and connection_id.strip():
         clauses.append("connection_id = :connection_id")
         params["connection_id"] = connection_id.strip()[:64]
