@@ -1,4 +1,17 @@
-import type { AccountProfile, AgentResponse, DatabaseHealth, MetricsSummary, SchemaResponse, TablesResponse, EvaluationSummary } from './types'
+import type {
+  AccountProfile,
+  AgentResponse,
+  ConnectionCreateInput,
+  ConnectionSummary,
+  ConnectionTestInput,
+  ConnectionTestResponse,
+  ConnectionUpdateInput,
+  DatabaseHealth,
+  EvaluationSummary,
+  MetricsSummary,
+  SchemaResponse,
+  TablesResponse,
+} from './types'
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string) { super(message) }
@@ -11,6 +24,7 @@ async function request<T>(path: string, options: RequestInit = {}, timeoutMs = 1
   options.signal?.addEventListener('abort', abort, { once: true })
   try {
     const response = await fetch(path, { ...options, signal: controller.signal, cache: 'no-store' })
+    if (response.status === 204) return undefined as T
     const data = await response.json().catch(() => null)
     if (!response.ok) {
       if (path.endsWith('/agent/ask') && data?.agent && typeof data?.status === 'string') return data as T
@@ -37,14 +51,26 @@ async function request<T>(path: string, options: RequestInit = {}, timeoutMs = 1
   }
 }
 
+function withConnection(path: string, connectionId?: string) {
+  if (!connectionId || connectionId === 'demo') return path
+  const separator = path.includes('?') ? '&' : '?'
+  return `${path}${separator}connection_id=${encodeURIComponent(connectionId)}`
+}
+
 export const api = {
   health: (signal?: AbortSignal) => request<{ status: string }>('/api/backend/health', { signal }),
   account: (signal?: AbortSignal) => request<AccountProfile>('/api/backend/api/v1/account/me', { signal }),
   updateTheme: (theme: 'dark' | 'light') => request<{ theme: 'dark' | 'light' }>('/api/backend/api/v1/account/preferences', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ theme }) }),
-  databaseHealth: (signal?: AbortSignal) => request<DatabaseHealth>('/api/backend/api/v1/database/health', { signal }),
-  tables: (signal?: AbortSignal) => request<TablesResponse>('/api/backend/api/v1/database/tables', { signal }),
-  schema: (signal?: AbortSignal) => request<SchemaResponse>('/api/backend/api/v1/database/schema', { signal }),
-  ask: (question: string, signal?: AbortSignal) => request<AgentResponse>('/api/backend/api/v1/agent/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question }), signal }, 100000),
+  connections: (signal?: AbortSignal) => request<ConnectionSummary[]>('/api/backend/api/v1/connections', { signal }),
+  createConnection: (payload: ConnectionCreateInput) => request<ConnectionSummary>('/api/backend/api/v1/connections', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }),
+  updateConnection: (id: string, payload: ConnectionUpdateInput) => request<ConnectionSummary>(`/api/backend/api/v1/connections/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }),
+  deleteConnection: (id: string) => request<void>(`/api/backend/api/v1/connections/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  testConnection: (payload: ConnectionTestInput) => request<ConnectionTestResponse>('/api/backend/api/v1/connections/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }, 20000),
+  testSavedConnection: (id: string) => request<ConnectionTestResponse>(`/api/backend/api/v1/connections/${encodeURIComponent(id)}/test`, { method: 'POST' }, 20000),
+  databaseHealth: (signal?: AbortSignal, connectionId?: string) => request<DatabaseHealth>(withConnection('/api/backend/api/v1/database/health', connectionId), { signal }),
+  tables: (signal?: AbortSignal, connectionId?: string) => request<TablesResponse>(withConnection('/api/backend/api/v1/database/tables', connectionId), { signal }),
+  schema: (signal?: AbortSignal, connectionId?: string) => request<SchemaResponse>(withConnection('/api/backend/api/v1/database/schema', connectionId), { signal }),
+  ask: (question: string, signal?: AbortSignal, connectionId?: string) => request<AgentResponse>('/api/backend/api/v1/agent/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(connectionId && connectionId !== 'demo' ? { question, connection_id: connectionId } : { question }), signal }, 100000),
   metrics: (signal?: AbortSignal) => request<MetricsSummary>('/api/dashboard/metrics', { signal }),
   evaluation: (signal?: AbortSignal) => request<EvaluationSummary>('/api/dashboard/evaluation', { signal }),
 }
