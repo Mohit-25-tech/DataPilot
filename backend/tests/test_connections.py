@@ -707,7 +707,9 @@ def test_agent_mcp_client_passes_only_opaque_identifiers(monkeypatch):
 
     monkeypatch.setattr("app.agent_mcp.Client", FakeClient)
     cid = str(uuid4())
-    mcp_client = AgentMCPClient(connection_id=cid, owner_id=str(ALICE.id))
+    mcp_client = AgentMCPClient(
+        connection_id=cid, owner_id=str(ALICE.id), transport="stdio"
+    )
 
     async def run():
         with pytest.raises(RuntimeError, match="stop-after-capture"):
@@ -718,3 +720,25 @@ def test_agent_mcp_client_passes_only_opaque_identifiers(monkeypatch):
     assert captured["env"]["DATAPILOT_CONNECTION_ID"] == cid
     assert captured["env"]["DATAPILOT_OWNER_ID"] == str(ALICE.id)
     assert "DATAPILOT_DB_PASSWORD" not in captured["env"]
+
+
+def test_inprocess_mcp_concurrent_user_isolation():
+    from app.mcp_server import server
+
+    async def worker(conn_id: str, owner_id: str):
+        with server.connection_scope(conn_id, owner_id):
+            await asyncio.sleep(0.02)
+            return server._request_connection_var.get()
+
+    async def run():
+        cid_a, cid_b = str(uuid4()), str(uuid4())
+        res_a, res_b = await asyncio.gather(
+            worker(cid_a, str(ALICE.id)),
+            worker(cid_b, str(BOB.id)),
+        )
+        assert res_a == (cid_a, str(ALICE.id))
+        assert res_b == (cid_b, str(BOB.id))
+        # Scope must be cleanly reset outside the context manager.
+        assert server._request_connection_var.get() is None
+
+    asyncio.run(run())
