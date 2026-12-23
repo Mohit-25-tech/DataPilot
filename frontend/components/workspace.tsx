@@ -1,6 +1,6 @@
 'use client'
 
-import { useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowRight, BookmarkPlus, CheckCircle2, Clock3, Command, CornerDownLeft, RotateCcw, Send, ShieldCheck, Sparkles, Square, WandSparkles } from 'lucide-react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '@/lib/api'
@@ -32,6 +32,12 @@ export function Workspace() {
   const [saveNotice, setSaveNotice] = useState('')
   const [lastQuestion, setLastQuestion] = useState('')
   const abortRef = useRef<AbortController | null>(null)
+  useEffect(() => {
+    const preset = new URLSearchParams(window.location.search).get('q')
+    if (!preset) return
+    const id = window.setTimeout(() => setQuestion(preset.slice(0, 2000)), 0)
+    return () => window.clearTimeout(id)
+  }, [])
   const mutation = useMutation({
     mutationFn: ({ text, signal }: { text: string; signal: AbortSignal }) => (
       activeConnectionId === 'demo' ? api.ask(text, signal) : api.ask(text, signal, activeConnectionId)
