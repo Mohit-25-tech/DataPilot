@@ -18,14 +18,14 @@ export function SqlBlock({ sql }: { sql: string }) {
   return <div className="overflow-hidden rounded-xl border border-border bg-background/60"><div className="flex items-center justify-between border-b border-border px-4 py-2 text-[11px] text-muted-foreground"><span className="flex items-center gap-2"><LockKeyhole size={12} /> Validated SQL</span><button onClick={copy} className="flex items-center gap-1.5 hover:text-foreground" aria-label="Copy SQL">{copied ? <Check size={13} /> : <Copy size={13} />}{copied ? 'Copied' : 'Copy'}</button></div><pre className="overflow-x-auto px-4 py-4 text-xs leading-6 scrollbar-thin"><code>{parts.map((part, index) => <span key={index} className={/^'/.test(part) ? 'sql-string' : /^\d/.test(part) ? 'sql-number' : /^(SELECT|FROM|WHERE|JOIN|LEFT|RIGHT|INNER|ON|GROUP|BY|ORDER|LIMIT|WITH|AS|COUNT|SUM|AVG|MIN|MAX|DISTINCT|AND|OR|HAVING|DESC|ASC|IN|IS|NULL)$/i.test(part) ? 'sql-keyword' : undefined}>{part}</span>)}</code></pre></div>
 }
 
-function ResultsTable({ result }: { result: QueryRows }) {
+export function ResultsTable({ result }: { result: QueryRows }) {
   const [page, setPage] = useState(0)
   const pageSize = 25
   const start = page * pageSize
   return <><div className="max-h-[440px] overflow-auto scrollbar-thin"><table className="data-table"><thead><tr>{result.columns.map((column, index) => <th key={`${column}-${index}`} scope="col">{column}</th>)}</tr></thead><tbody>{result.rows.slice(start, start + pageSize).map((row, index) => <tr key={start + index}>{row.map((value, cell) => <td key={cell} title={value == null ? 'NULL' : String(value)}>{value == null ? <span className="italic text-muted-foreground">NULL</span> : String(value)}</td>)}</tr>)}</tbody></table></div>{result.rows.length > pageSize && <div className="flex items-center justify-between border-t border-border px-4 py-3 text-xs text-muted-foreground"><span>Rows {start + 1}–{Math.min(start + pageSize, result.rows.length)} of {result.rows.length}</span><div className="flex gap-2"><Button variant="outline" size="sm" disabled={!page} onClick={() => setPage(p => p - 1)}>Previous</Button><Button variant="outline" size="sm" disabled={start + pageSize >= result.rows.length} onClick={() => setPage(p => p + 1)}>Next</Button></div></div>}</>
 }
 
-function ResultChart({ kind, result }: { kind: ChartKind; result: QueryRows }) {
+export function ResultChart({ kind, result }: { kind: ChartKind; result: QueryRows }) {
   const data = result.rows.filter(row => row[0] != null && row[1] != null).map(row => ({ label: String(row[0]), x: Number(row[0]), value: Number(row[1]) })).filter(row => Number.isFinite(row.value))
   if (kind === 'kpi') return <div className="flex min-h-52 flex-col items-center justify-center"><div className="eyebrow">{result.columns[0]}</div><div className="mt-3 text-5xl font-semibold tracking-tighter text-primary">{result.rows[0]?.[0] == null ? 'NULL' : String(result.rows[0][0])}</div></div>
   if (!data.length) return <div className="p-10 text-center text-muted-foreground">No chartable values were returned.</div>

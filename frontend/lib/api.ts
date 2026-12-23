@@ -1,16 +1,26 @@
 import type {
   AccountProfile,
   AgentResponse,
+  ChartConfig,
   ConnectionCreateInput,
   ConnectionSummary,
   ConnectionTestInput,
   ConnectionTestResponse,
   ConnectionUpdateInput,
+  DashboardDetail,
+  DashboardRecord,
+  DashboardRefreshResponse,
   DatabaseHealth,
   EvaluationSummary,
   MetricsSummary,
+  PreferencesUpdateInput,
+  QueryHistoryPage,
+  SavedChartType,
+  SavedQueryExecuteResponse,
+  SavedQueryRecord,
   SchemaResponse,
   TablesResponse,
+  VisualizationRecord,
 } from './types'
 
 export class ApiError extends Error {
@@ -61,6 +71,38 @@ export const api = {
   health: (signal?: AbortSignal) => request<{ status: string }>('/api/backend/health', { signal }),
   account: (signal?: AbortSignal) => request<AccountProfile>('/api/backend/api/v1/account/me', { signal }),
   updateTheme: (theme: 'dark' | 'light') => request<{ theme: 'dark' | 'light' }>('/api/backend/api/v1/account/preferences', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ theme }) }),
+  updatePreferences: (payload: PreferencesUpdateInput) => request<{ theme: 'dark' | 'light'; preferred_connection_id: string; default_chart_type: NonNullable<AccountProfile['default_chart_type']> }>('/api/backend/api/v1/account/preferences', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }),
+  history: (params: { limit?: number; offset?: number; q?: string; connection_id?: string; status?: string; date_from?: string; date_to?: string } = {}, signal?: AbortSignal) => {
+    const query = new URLSearchParams()
+    if (params.limit != null) query.set('limit', String(params.limit))
+    if (params.offset != null) query.set('offset', String(params.offset))
+    if (params.q) query.set('q', params.q)
+    if (params.connection_id) query.set('connection_id', params.connection_id)
+    if (params.status) query.set('status', params.status)
+    if (params.date_from) query.set('date_from', params.date_from)
+    if (params.date_to) query.set('date_to', params.date_to)
+    const suffix = query.toString() ? `?${query.toString()}` : ''
+    return request<QueryHistoryPage>(`/api/backend/api/v1/workspace/history${suffix}`, { signal })
+  },
+  deleteHistoryItem: (id: string) => request<void>(`/api/backend/api/v1/workspace/history/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  clearHistory: () => request<void>('/api/backend/api/v1/workspace/history', { method: 'DELETE' }),
+  savedQueries: (signal?: AbortSignal) => request<SavedQueryRecord[]>('/api/backend/api/v1/workspace/saved-queries', { signal }),
+  createSavedQuery: (payload: { title: string; description?: string | null; question: string; sql_text?: string | null; connection_id: string }) => request<SavedQueryRecord>('/api/backend/api/v1/workspace/saved-queries', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }),
+  updateSavedQuery: (id: string, payload: { title?: string; description?: string | null; question?: string; sql_text?: string | null; connection_id?: string }) => request<SavedQueryRecord>(`/api/backend/api/v1/workspace/saved-queries/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }),
+  deleteSavedQuery: (id: string) => request<void>(`/api/backend/api/v1/workspace/saved-queries/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  executeSavedQuery: (id: string) => request<SavedQueryExecuteResponse>(`/api/backend/api/v1/workspace/saved-queries/${encodeURIComponent(id)}/execute`, { method: 'POST' }, 30000),
+  visualizations: (signal?: AbortSignal) => request<VisualizationRecord[]>('/api/backend/api/v1/workspace/visualizations', { signal }),
+  createVisualization: (payload: { saved_query_id: string; title: string; chart_type: SavedChartType; config?: ChartConfig }) => request<VisualizationRecord>('/api/backend/api/v1/workspace/visualizations', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }),
+  deleteVisualization: (id: string) => request<void>(`/api/backend/api/v1/workspace/visualizations/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  dashboards: (signal?: AbortSignal) => request<DashboardRecord[]>('/api/backend/api/v1/workspace/dashboards', { signal }),
+  dashboard: (id: string, signal?: AbortSignal) => request<DashboardDetail>(`/api/backend/api/v1/workspace/dashboards/${encodeURIComponent(id)}`, { signal }),
+  createDashboard: (payload: { title: string; description?: string | null }) => request<DashboardRecord>('/api/backend/api/v1/workspace/dashboards', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }),
+  updateDashboard: (id: string, payload: { title?: string; description?: string | null }) => request<DashboardRecord>(`/api/backend/api/v1/workspace/dashboards/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }),
+  deleteDashboard: (id: string) => request<void>(`/api/backend/api/v1/workspace/dashboards/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  addDashboardItem: (dashboardId: string, payload: { visualization_id: string; width?: 'half' | 'full' }) => request<DashboardDetail>(`/api/backend/api/v1/workspace/dashboards/${encodeURIComponent(dashboardId)}/items`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }),
+  reorderDashboardItems: (dashboardId: string, itemIds: string[]) => request<DashboardDetail>(`/api/backend/api/v1/workspace/dashboards/${encodeURIComponent(dashboardId)}/items/reorder`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ item_ids: itemIds }) }),
+  removeDashboardItem: (dashboardId: string, itemId: string) => request<void>(`/api/backend/api/v1/workspace/dashboards/${encodeURIComponent(dashboardId)}/items/${encodeURIComponent(itemId)}`, { method: 'DELETE' }),
+  refreshDashboard: (dashboardId: string) => request<DashboardRefreshResponse>(`/api/backend/api/v1/workspace/dashboards/${encodeURIComponent(dashboardId)}/refresh`, { method: 'POST' }, 60000),
   connections: (signal?: AbortSignal) => request<ConnectionSummary[]>('/api/backend/api/v1/connections', { signal }),
   createConnection: (payload: ConnectionCreateInput) => request<ConnectionSummary>('/api/backend/api/v1/connections', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }),
   updateConnection: (id: string, payload: ConnectionUpdateInput) => request<ConnectionSummary>(`/api/backend/api/v1/connections/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }),
