@@ -1,8 +1,8 @@
 'use client'
 
 import { useRef, useState, type FormEvent } from 'react'
-import { ArrowRight, CheckCircle2, Clock3, Command, CornerDownLeft, RotateCcw, Send, ShieldCheck, Sparkles, Square, WandSparkles } from 'lucide-react'
-import { useMutation } from '@tanstack/react-query'
+import { ArrowRight, BookmarkPlus, CheckCircle2, Clock3, Command, CornerDownLeft, RotateCcw, Send, ShieldCheck, Sparkles, Square, WandSparkles } from 'lucide-react'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '@/lib/api'
 import { useHistory, useActiveConnection } from '@/components/providers'
 import { QueryResults, SqlBlock } from '@/components/query-results'
@@ -24,18 +24,30 @@ function StatusBadge({ response }: { response: AgentResponse }) {
 }
 
 export function Workspace() {
+  const queryClient = useQueryClient()
   const { history, add } = useHistory()
   const { activeConnectionId } = useActiveConnection()
   const [question, setQuestion] = useState('')
   const [error, setError] = useState('')
+  const [saveNotice, setSaveNotice] = useState('')
   const [lastQuestion, setLastQuestion] = useState('')
   const abortRef = useRef<AbortController | null>(null)
   const mutation = useMutation({
     mutationFn: ({ text, signal }: { text: string; signal: AbortSignal }) => (
       activeConnectionId === 'demo' ? api.ask(text, signal) : api.ask(text, signal, activeConnectionId)
     ),
-    onSuccess: response => { add(response); setError('') },
+    onSuccess: response => { add(response); setError(''); setSaveNotice(''); void queryClient.invalidateQueries({ queryKey: ['workspace-history'] }) },
     onError: err => { if (err instanceof DOMException && err.name === 'AbortError') return; setError(err instanceof ApiError ? err.message : 'The request could not be completed.') },
+  })
+  const saveQueryMutation = useMutation({
+    mutationFn: (item: AgentResponse) => api.createSavedQuery({
+      title: item.question.slice(0, 80),
+      question: item.question,
+      sql_text: item.sql,
+      connection_id: activeConnectionId,
+    }),
+    onSuccess: () => { setSaveNotice('Saved to your Saved Queries library.'); void queryClient.invalidateQueries({ queryKey: ['saved-queries'] }) },
+    onError: err => { setError(err instanceof ApiError ? err.message : 'Could not save query.') },
   })
   const latest = history[0]
   function send(text = question) {
@@ -63,6 +75,14 @@ export function Workspace() {
           <div className="border-t border-border p-4"><form onSubmit={submit}><label htmlFor="analytics-question" className="sr-only">Ask an analytics question</label><div className="rounded-xl border border-border bg-background/45 p-3 focus-within:border-primary/60"><textarea id="analytics-question" value={question} onChange={event => setQuestion(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send() } }} placeholder="Ask a question about your data..." maxLength={2000} rows={3} className="w-full resize-none border-0 bg-transparent px-2 py-1 text-sm outline-none placeholder:text-muted-foreground" /><div className="flex items-center justify-between gap-2 pt-2"><span className="hidden sm:flex items-center gap-1 text-[11px] text-muted-foreground"><CornerDownLeft size={12} /> Enter to send · Shift+Enter for a new line</span>{mutation.isPending ? <Button size="sm" variant="outline" type="button" onClick={() => abortRef.current?.abort()}><Square size={12} /> Cancel</Button> : <Button size="sm" disabled={!question.trim()} type="submit"><Send size={13} /> Ask DataPilot</Button>}</div></div></form>{error && <div role="alert" className="mt-3 flex items-center justify-between rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"><span>{error}</span><button onClick={() => send(lastQuestion)} className="flex items-center gap-1 font-semibold"><RotateCcw size={12} /> Retry</button></div>}</div>
         </section>
         {latest?.result && <QueryResults response={latest} />}
+        {latest && latest.status === 'completed' && (
+          <div className="flex flex-wrap items-center gap-3">
+            <Button size="sm" variant="outline" disabled={saveQueryMutation.isPending} onClick={() => { setSaveNotice(''); saveQueryMutation.mutate(latest) }}>
+              <BookmarkPlus size={14} /> {saveQueryMutation.isPending ? 'Saving…' : 'Save query'}
+            </Button>
+            {saveNotice && <span role="status" className="text-xs text-emerald-300">{saveNotice}</span>}
+          </div>
+        )}
       </div>
       <div className="min-w-0 space-y-5"><section className="panel p-5"><div className="flex items-center gap-2"><Command size={15} className="text-primary" /><h2 className="text-sm font-semibold">Suggested questions</h2></div><p className="mt-1 text-xs text-muted-foreground">A quick starting point for exploration</p><div className="mt-5 space-y-2">{suggestions.map(text => <button key={text} onClick={() => setQuestion(text)} className="group flex w-full items-center justify-between gap-3 rounded-lg border border-border p-3 text-left text-xs leading-5 transition-colors hover:border-primary/40 hover:bg-secondary"><span>{text}</span><ArrowRight size={13} className="flex-none text-muted-foreground group-hover:text-primary" /></button>)}</div></section>
         <section className="panel p-5"><div className="flex items-center gap-2"><Clock3 size={15} className="text-primary" /><h2 className="text-sm font-semibold">Execution details</h2></div>{latest ? <div className="mt-5 space-y-5"><div className="grid grid-cols-2 gap-3"><div className="panel-soft p-3"><div className="tiny-label">Latency</div><div className="mt-2 text-lg font-semibold">{formatNumber(latest.metrics.total_latency_ms)} <span className="text-xs font-normal text-muted-foreground">ms</span></div></div><div className="panel-soft p-3"><div className="tiny-label">Provider</div><div className="mt-2 truncate text-sm font-semibold">{latest.metrics.provider_attempts.at(-1)?.provider || 'Not used'}</div></div></div><div className="space-y-2 text-xs"><div className="flex justify-between"><span className="text-muted-foreground">Model</span><span className="max-w-40 truncate">{latest.metrics.model_identifier || 'Unavailable'}</span></div><div className="flex justify-between"><span className="text-muted-foreground">Tokens in / out</span><span>{latest.metrics.input_tokens ?? '—'} / {latest.metrics.output_tokens ?? '—'}</span></div><div className="flex justify-between"><span className="text-muted-foreground">Estimated cost</span><span>{latest.metrics.estimated_cost_usd == null ? 'Unavailable' : `$${latest.metrics.estimated_cost_usd}`}</span></div><div className="flex justify-between"><span className="text-muted-foreground">SQL validation</span><span className={latest.validation?.allowed ? 'text-emerald-300' : 'text-muted-foreground'}>{latest.validation?.allowed ? 'Approved' : latest.validation ? 'Rejected' : 'Not run'}</span></div><div className="flex justify-between"><span className="text-muted-foreground">Repair attempts</span><span>{latest.agent.retry_count}</span></div></div>{latest.sql && <SqlBlock sql={latest.sql} />}{latest.metrics.provider_attempts.length > 1 && <div><div className="tiny-label mb-2">Provider route</div><div className="space-y-1">{latest.metrics.provider_attempts.map((attempt, index) => <div key={index} className="flex justify-between text-xs"><span>{attempt.provider} · {attempt.task}</span><span className={attempt.status === 'failed' ? 'text-rose-300' : 'text-emerald-300'}>{attempt.status}{attempt.reason ? ` · ${attempt.reason}` : ''}</span></div>)}</div></div>}</div> : <div className="mt-8 rounded-xl border border-dashed border-border px-5 py-8 text-center text-xs leading-6 text-muted-foreground">Run a query to inspect its validation, model routing, and performance.</div>}</section></div>

@@ -58,6 +58,8 @@ Phase 10 adds a public landing page, Supabase email/password authentication, and
 
 Phase 11 adds user-owned, read-only PostgreSQL analytics connections alongside Chinook Demo, with AES-256-GCM credential encryption, SSRF protections, bounded pools, PostgreSQL SQLGlot guardrails, isolated schema caching, and a `/app/connections` UI plus active database selector. See [Phase 11 dynamic database connections](docs/dynamic-connections-architecture.md).
 
+Phase 12 adds private persistent workspaces: query history, saved queries (re-validated on every execute), saved visualizations, personal dashboards with bounded refresh, and persisted user preferences (`preferred_connection_id`, `default_chart_type`, `theme`). See [Phase 12 personal workspaces](docs/personal-workspaces-architecture.md).
+
 ```powershell
 cd frontend
 npm ci

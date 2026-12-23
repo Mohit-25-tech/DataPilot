@@ -4,7 +4,7 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Activity, ArrowUpRight, BarChart3, ChevronRight, Database, FlaskConical, LayoutDashboard, LogOut, Menu, Moon, PanelLeftClose, PlugZap, Search, Settings2, ShieldCheck, Sparkles, Sun, X } from 'lucide-react'
+import { Activity, ArrowUpRight, BarChart3, Bookmark, ChevronRight, Clock3, Database, FlaskConical, LayoutDashboard, LayoutGrid, LogOut, Menu, Moon, PanelLeftClose, PlugZap, Search, Settings2, ShieldCheck, Sparkles, Sun, X } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
 import { api } from '@/lib/api'
 import { useActiveConnection } from '@/components/providers'
@@ -14,6 +14,9 @@ import { cn } from '@/lib/utils'
 const sections = [
   { href: '/app', label: 'Overview', icon: LayoutDashboard },
   { href: '/app/workspace', label: 'AI Workspace', icon: Sparkles },
+  { href: '/app/history', label: 'Query History', icon: Clock3 },
+  { href: '/app/saved', label: 'Saved Queries', icon: Bookmark },
+  { href: '/app/dashboards', label: 'Dashboards', icon: LayoutGrid },
   { href: '/app/explorer', label: 'Database Explorer', icon: Database },
   { href: '/app/connections', label: 'Connections', icon: PlugZap },
   { href: '/app/inspector', label: 'Agent Inspector', icon: Search },
@@ -90,8 +93,8 @@ export function AppShell({ children, userEmail }: { children: ReactNode; userEma
         <button className="ml-auto hidden lg:block text-muted-foreground hover:text-foreground" aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'} onClick={() => setCollapsed(value => !value)}>{collapsed ? <ChevronRight size={17} /> : <PanelLeftClose size={17} />}</button>
         <button className="ml-auto lg:hidden text-muted-foreground" aria-label="Close menu" onClick={() => setMobileOpen(false)}><X size={19} /></button>
       </div>
-      <nav className="nav-section"><div className="nav-label">Workspace</div><div className="space-y-1">{sections.slice(0, 5).map(item => <Link key={item.href} href={item.href} onClick={() => setMobileOpen(false)} aria-current={pathname === item.href ? 'page' : undefined} title={item.label} className={cn('nav-link', pathname === item.href && 'active')}><item.icon className="nav-icon" size={18} strokeWidth={1.8} /><span className="nav-copy">{item.label}</span></Link>)}</div></nav>
-      <nav className="nav-section !pt-5"><div className="nav-label">Intelligence</div><div className="space-y-1">{sections.slice(5).map(item => <Link key={item.href} href={item.href} onClick={() => setMobileOpen(false)} aria-current={pathname === item.href ? 'page' : undefined} title={item.label} className={cn('nav-link', pathname === item.href && 'active')}><item.icon className="nav-icon" size={18} strokeWidth={1.8} /><span className="nav-copy">{item.label}</span></Link>)}</div></nav>
+      <nav className="nav-section"><div className="nav-label">Workspace</div><div className="space-y-1">{sections.slice(0, 8).map(item => <Link key={item.href} href={item.href} onClick={() => setMobileOpen(false)} aria-current={pathname === item.href ? 'page' : undefined} title={item.label} className={cn('nav-link', pathname === item.href && 'active')}><item.icon className="nav-icon" size={18} strokeWidth={1.8} /><span className="nav-copy">{item.label}</span></Link>)}</div></nav>
+      <nav className="nav-section !pt-5"><div className="nav-label">Intelligence</div><div className="space-y-1">{sections.slice(8).map(item => <Link key={item.href} href={item.href} onClick={() => setMobileOpen(false)} aria-current={pathname === item.href ? 'page' : undefined} title={item.label} className={cn('nav-link', pathname === item.href && 'active')}><item.icon className="nav-icon" size={18} strokeWidth={1.8} /><span className="nav-copy">{item.label}</span></Link>)}</div></nav>
       <div className="sidebar-bottom"><div className="flex items-center gap-3 rounded-xl border border-border bg-card p-3"><div className="flex h-8 w-8 flex-none items-center justify-center rounded-lg bg-secondary text-primary"><ShieldCheck size={16} /></div><div className="sidebar-bottom-copy min-w-0"><div className="text-xs font-semibold">Guardrails active</div><div className="text-[11px] text-muted-foreground">Policy enforced server-side</div></div></div></div>
     </aside>
     <div className="shell-main">

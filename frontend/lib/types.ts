@@ -18,7 +18,114 @@ export interface AgentResponse {
   metrics: { total_latency_ms: number; input_tokens: number | null; output_tokens: number | null; model_identifier: string | null; provider_attempts: ProviderAttempt[]; fallback_count: number; estimated_cost_usd: string | null }
 }
 export interface DatabaseHealth { status: string; database_type: string | null; available: boolean }
-export interface AccountProfile { id: string; email: string; display_name: string | null; theme: 'dark' | 'light' }
+export interface AccountProfile {
+  id: string
+  email: string
+  display_name: string | null
+  theme: 'dark' | 'light'
+  preferred_connection_id?: string
+  default_chart_type?: 'auto' | 'kpi' | 'bar' | 'line' | 'pie' | 'scatter' | 'table'
+}
+export interface PreferencesUpdateInput {
+  theme?: 'dark' | 'light'
+  preferred_connection_id?: string
+  default_chart_type?: 'auto' | 'kpi' | 'bar' | 'line' | 'pie' | 'scatter' | 'table'
+}
+export interface QueryHistoryItem {
+  id: string
+  question: string
+  sql_text: string | null
+  connection_id: string
+  connection_name: string | null
+  status: string
+  duration_ms: number
+  row_count: number | null
+  error_category: string | null
+  created_at: string
+}
+export interface QueryHistoryPage {
+  items: QueryHistoryItem[]
+  total: number
+  limit: number
+  offset: number
+}
+export interface SavedQueryRecord {
+  id: string
+  title: string
+  description: string | null
+  question: string
+  sql_text: string | null
+  connection_id: string
+  created_at: string
+  updated_at: string
+}
+export interface SavedQueryExecuteResponse {
+  saved_query_id: string
+  connection_id: string
+  status: string
+  sql: string
+  validation: ValidationResult | null
+  result: QueryRows | null
+  execution_latency_ms: number | null
+  error_code: string | null
+  error_message: string | null
+}
+export interface ChartConfig {
+  x_label?: string | null
+  y_label?: string | null
+  show_legend?: boolean
+  show_grid?: boolean
+}
+export type SavedChartType = 'kpi' | 'bar' | 'line' | 'pie' | 'scatter' | 'table'
+export interface VisualizationRecord {
+  id: string
+  saved_query_id: string
+  title: string
+  chart_type: SavedChartType
+  config: ChartConfig
+  question?: string | null
+  connection_id?: string | null
+  created_at: string
+  updated_at: string
+}
+export interface DashboardItemRecord {
+  id: string
+  dashboard_id: string
+  visualization_id: string
+  position: number
+  width: 'half' | 'full'
+  visualization_title: string
+  chart_type: SavedChartType
+  config: ChartConfig
+  saved_query_id: string
+  question: string
+  sql_text: string | null
+  connection_id: string
+}
+export interface DashboardRecord {
+  id: string
+  title: string
+  description: string | null
+  item_count: number
+  created_at: string
+  updated_at: string
+}
+export interface DashboardDetail extends DashboardRecord {
+  items: DashboardItemRecord[]
+}
+export interface DashboardItemRefreshResult {
+  item_id: string
+  visualization_id: string
+  status: string
+  result: QueryRows | null
+  execution_latency_ms: number | null
+  error_code: string | null
+  error_message: string | null
+}
+export interface DashboardRefreshResponse {
+  dashboard_id: string
+  items: DashboardItemRefreshResult[]
+}
 export type TlsMode = 'require' | 'verify-ca' | 'verify-full'
 export interface ConnectionSummary {
   id: string

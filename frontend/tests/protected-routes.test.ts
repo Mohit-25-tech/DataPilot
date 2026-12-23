@@ -48,5 +48,9 @@ it('allowlists connections routes and forwards validated connection_id only', as
 
   const postTest = new NextRequest('http://localhost:3001/api/backend/api/v1/connections/test', { method: 'POST', body: '{}' })
   expect((await backendPost(postTest, { params: Promise.resolve({ path: ['api', 'v1', 'connections', 'test'] }) })).status).toBe(200)
+
+  const histReq = new NextRequest('http://localhost:3001/api/backend/api/v1/workspace/history?q=sales&limit=10&evil=drop')
+  expect((await backendGet(histReq, { params: Promise.resolve({ path: ['api', 'v1', 'workspace', 'history'] }) })).status).toBe(200)
+  expect(fetcher.mock.calls[4][0]).toBe('http://127.0.0.1:8000/api/v1/workspace/history?limit=10&q=sales')
   vi.unstubAllGlobals()
 })
