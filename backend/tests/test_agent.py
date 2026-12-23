@@ -450,7 +450,7 @@ def test_actual_mcp_client_protocol(database, monkeypatch):
     monkeypatch.setenv("SQL_DENIED_COLUMNS", "Customer.Secret")
 
     async def check():
-        async with AgentMCPClient() as client:
+        async with AgentMCPClient(transport="stdio") as client:
             assert "ask_database" in client.discovered_names
             listed = await client.call("list_tables")
             assert [table["name"] for table in listed["tables"]] == ["Customer"]
