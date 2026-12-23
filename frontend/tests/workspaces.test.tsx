@@ -135,7 +135,7 @@ it('does not save failed or unvalidated SQL when saving from query history', asy
     total: 1, limit: 15, offset: 0,
   })
   render(<QueryClientProvider client={fresh}><QueryHistory /></QueryClientProvider>)
-  expect(await screen.findByText('DELETE FROM Customer')).toBeInTheDocument()
+  expect(await screen.findByText('FORBIDDEN_OPERATION')).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Save' }))
   await waitFor(() => expect(mocks.createSavedQuery).toHaveBeenCalledWith(expect.objectContaining({
     question: 'How many customers?',
@@ -166,9 +166,13 @@ it('opens a personal dashboard and refreshes chart data', async () => {
 })
 
 it('persists workspace default chart preference in settings', async () => {
+  const userEvent = (await import('@testing-library/user-event')).default
+  const user = userEvent.setup()
   render(<Providers><Settings /></Providers>)
-  const select = await screen.findByLabelText('Default chart type')
-  fireEvent.change(select, { target: { value: 'bar' } })
+  const trigger = await screen.findByLabelText('Default chart type')
+  await user.click(trigger)
+  const barOption = await screen.findByRole('option', { name: /bar/i })
+  await user.click(barOption)
   await waitFor(() => expect(mocks.updatePreferences).toHaveBeenCalledWith({ default_chart_type: 'bar' }))
   expect(await screen.findByRole('status')).toHaveTextContent('Preferences saved')
 })

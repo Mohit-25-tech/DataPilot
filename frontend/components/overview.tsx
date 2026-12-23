@@ -2,34 +2,348 @@
 
 import Link from 'next/link'
 import { useQuery } from '@tanstack/react-query'
-import { Activity, ArrowRight, ArrowUpRight, Clock3, Database, Layers3, ShieldCheck, Sparkles, TrendingUp } from 'lucide-react'
+import {
+  Activity,
+  ArrowRight,
+  ArrowUpRight,
+  Clock3,
+  Database,
+  Layers3,
+  PlugZap,
+  ShieldCheck,
+  Sparkles,
+} from 'lucide-react'
 import { api } from '@/lib/api'
-import { useActiveConnection } from '@/components/providers'
-import { suggestions } from '@/components/workspace'
+import { useActiveConnection, useHistory } from '@/components/providers'
+import { EmptyState } from '@/components/shared/empty-state'
+import { ErrorBanner } from '@/components/shared/error-banner'
+import { KpiStrip, type KpiItem } from '@/components/shared/kpi-strip'
+import { PageHeader } from '@/components/shared/page-header'
+import { StatusBadge } from '@/components/shared/status-badge'
 import { Button } from '@/components/ui/button'
-import { Badge } from '@/components/ui/badge'
+import { Skeleton } from '@/components/ui/skeleton'
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { suggestionsForTables } from '@/lib/suggestions'
 import { formatNumber } from '@/lib/utils'
 
 export function Overview() {
   const { activeConnectionId } = useActiveConnection()
-  const database = useQuery({ queryKey: ['database-health', activeConnectionId], queryFn: ({ signal }) => api.databaseHealth(signal, activeConnectionId) })
-  const tables = useQuery({ queryKey: ['tables', activeConnectionId], queryFn: ({ signal }) => api.tables(signal, activeConnectionId) })
-  const metrics = useQuery({ queryKey: ['metrics'], queryFn: ({ signal }) => api.metrics(signal) })
-  const recent = useQuery({ queryKey: ['workspace-history', { limit: 5 }], queryFn: ({ signal }) => api.history({ limit: 5 }, signal), retry: false })
+  const { history: sessionHistory } = useHistory()
+  const database = useQuery({
+    queryKey: ['database-health', activeConnectionId],
+    queryFn: ({ signal }) => api.databaseHealth(signal, activeConnectionId),
+  })
+  const tables = useQuery({
+    queryKey: ['tables', activeConnectionId],
+    queryFn: ({ signal }) => api.tables(signal, activeConnectionId),
+  })
+  const metrics = useQuery({
+    queryKey: ['metrics'],
+    queryFn: ({ signal }) => api.metrics(signal),
+  })
+  const recent = useQuery({
+    queryKey: ['workspace-history', { limit: 5 }],
+    queryFn: ({ signal }) => api.history({ limit: 5 }, signal),
+    retry: false,
+  })
+
   const connected = database.data?.available === true
-  const recentItems = recent.data?.items || []
-  const stats = [
-    { label: 'Database status', value: database.isPending ? 'Checking' : connected ? 'Connected' : 'Unavailable', detail: connected ? (database.data?.database_type || 'Database') : 'Start the backend to connect', icon: Database, color: 'text-emerald-300' },
-    { label: 'Approved datasets', value: tables.isPending ? '—' : tables.data ? String(tables.data.tables.length) : 'Unavailable', detail: 'Policy-visible tables', icon: Layers3, color: 'text-primary' },
-    { label: 'API requests', value: metrics.data ? formatNumber(metrics.data.apiRequests) : 'Unavailable', detail: 'Since backend process start', icon: Activity, color: 'text-violet-300' },
-    { label: 'Avg. API latency', value: metrics.data?.averageLatencyMs == null ? 'Unavailable' : `${formatNumber(metrics.data.averageLatencyMs)} ms`, detail: 'Since backend process start', icon: Clock3, color: 'text-amber-300' },
+  const tableList = tables.data?.tables || []
+  const suggestions = suggestionsForTables(tables.data?.tables.map(item => item.name))
+  const persistentItems = recent.data?.items || []
+  const activeDbLabel = tables.data?.database.database_name || database.data?.database_type || (activeConnectionId === 'demo' ? 'Chinook Demo' : 'Selected connection')
+
+  const kpis: KpiItem[] = [
+    {
+      label: 'Database status',
+      value: database.isPending ? 'Checking' : connected ? 'Connected' : 'Unavailable',
+      detail: connected ? (database.data?.database_type || 'Read-only') : 'Backend or source unreachable',
+      icon: Database,
+      tone: database.isPending ? 'default' : connected ? 'success' : 'danger',
+    },
+    {
+      label: 'Approved datasets',
+      value: tables.isPending ? '—' : tables.data ? formatNumber(tableList.length) : 'Unavailable',
+      detail: 'Policy-visible tables',
+      icon: Layers3,
+    },
+    {
+      label: 'API requests',
+      value: metrics.data ? formatNumber(metrics.data.apiRequests) : 'Unavailable',
+      detail: 'Current backend process',
+      tooltip: 'In-memory counter reset whenever the FastAPI server restarts.',
+      icon: Activity,
+    },
+    {
+      label: 'Avg. API latency',
+      value: metrics.data?.averageLatencyMs == null ? 'Unavailable' : `${formatNumber(metrics.data.averageLatencyMs)} ms`,
+      detail: 'Current backend process',
+      tooltip: 'Mean HTTP request duration across API calls since process startup.',
+      icon: Clock3,
+    },
   ]
 
-  return <div className="space-y-8">
-    <div className="flex flex-wrap items-start justify-between gap-5"><div><div className="eyebrow mb-3">WORKSPACE OVERVIEW</div><h1 className="page-title">Good to have you here.</h1><p className="page-subtitle">A clear view of your analytics workspace and the systems behind every answer.</p></div><Button asChild><Link href="/app/workspace"><Sparkles size={16} /> Ask your data <ArrowRight size={15} /></Link></Button></div>
-    <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{stats.map(stat => <div className="panel p-5" key={stat.label}><div className="flex items-start justify-between"><span className="tiny-label">{stat.label}</span><div className={`rounded-lg bg-secondary p-2 ${stat.color}`}><stat.icon size={16} /></div></div><div className="mt-7 metric-value">{stat.value}</div><p className="mt-2 text-xs text-muted-foreground">{stat.detail}</p></div>)}</div>
-    <div className="grid gap-5 xl:grid-cols-[1.5fr_1fr]"><section className="panel overflow-hidden"><div className="flex items-center justify-between border-b border-border px-6 py-5"><div><h2 className="text-sm font-semibold">Available datasets</h2><p className="mt-1 text-xs text-muted-foreground">Only tables allowed by your server policy appear here</p></div><Link className="flex items-center gap-1 text-xs font-semibold text-primary hover:underline" href="/app/explorer">Explore schema <ArrowUpRight size={13} /></Link></div>{tables.isPending ? <div className="space-y-3 p-6">{[0,1,2].map(i => <div className="skeleton h-10" key={i} />)}</div> : tables.data?.tables.length ? <div className="divide-y divide-border">{tables.data.tables.slice(0, 5).map(table => <Link href="/app/explorer" key={table.name} className="flex items-center justify-between px-6 py-4 hover:bg-secondary/50"><div className="flex items-center gap-3"><span className="flex h-8 w-8 items-center justify-center rounded-lg border border-border bg-secondary text-primary"><Database size={14} /></span><div><div className="text-sm font-medium">{table.name}</div><div className="text-[11px] text-muted-foreground">{table.column_count} columns</div></div></div><ArrowUpRight size={14} className="text-muted-foreground" /></Link>)}</div> : <div className="p-10 text-center text-sm text-muted-foreground">{tables.isError ? 'Schema is unavailable. Check the backend connection.' : 'No tables are approved by the current policy.'}</div>}</section>
-    <section className="panel p-6"><div className="flex items-start justify-between"><div><h2 className="text-sm font-semibold">System posture</h2><p className="mt-1 text-xs text-muted-foreground">Built-in boundaries for every request</p></div><ShieldCheck size={19} className="text-accent" /></div><div className="mt-6 space-y-4"><div className="flex gap-3"><span className="status-dot mt-1.5" /><div><div className="text-xs font-semibold">SQL validation</div><p className="mt-1 text-xs leading-5 text-muted-foreground">Generated queries are checked before execution.</p></div></div><div className="flex gap-3"><span className="status-dot mt-1.5" /><div><div className="text-xs font-semibold">Read-only access</div><p className="mt-1 text-xs leading-5 text-muted-foreground">The database executor enforces read-only mode and policy.</p></div></div><div className="flex gap-3"><span className="status-dot mt-1.5" /><div><div className="text-xs font-semibold">Traceable workflow</div><p className="mt-1 text-xs leading-5 text-muted-foreground">Agent steps and provider attempts are recorded without raw prompts.</p></div></div></div><div className="divider my-6" /><div className="space-y-2.5 text-xs"><div className="flex items-center justify-between"><span className="text-muted-foreground">Analytics database</span><Badge className={connected ? 'text-emerald-300' : 'text-amber-300'}>{database.isPending ? 'Checking' : connected ? 'Connected' : 'Unavailable'}</Badge></div><div className="flex items-center justify-between"><span className="text-muted-foreground">AI provider readiness</span><Badge className="text-muted-foreground">Checked on ask</Badge></div></div></section></div>
-    <div className="grid gap-5 xl:grid-cols-[1.5fr_1fr]"><section className="panel p-6"><div className="flex items-center justify-between"><div><h2 className="text-sm font-semibold">Recent queries</h2><p className="mt-1 text-xs text-muted-foreground">Saved in your private query history</p></div><Link href="/app/history" className="flex items-center gap-1 text-xs font-semibold text-primary hover:underline">View all <ArrowUpRight size={13} /></Link></div>{recent.isPending ? <div className="mt-5 space-y-2">{[0,1,2].map(i => <div key={i} className="skeleton h-12" />)}</div> : recent.isError ? <div className="mt-6 rounded-xl border border-dashed border-border p-6 text-center text-xs text-muted-foreground">Persistent history is unavailable right now. Check the backend and application database.</div> : recentItems.length ? <div className="mt-5 divide-y divide-border">{recentItems.map(item => <Link href="/app/history" className="flex items-center justify-between gap-4 py-3 hover:bg-secondary/30" key={item.id}><div className="min-w-0"><p className="truncate text-sm font-medium">{item.question}</p><p className="mt-1 text-[11px] text-muted-foreground">{item.connection_name || item.connection_id} · {formatNumber(item.duration_ms)} ms{item.row_count != null ? ` · ${item.row_count} rows` : ''}</p></div><Badge className={item.status === 'completed' ? 'text-emerald-300' : item.status === 'rejected' || item.status === 'failed' ? 'text-rose-300' : 'text-amber-300'}>{item.status.replaceAll('_', ' ')}</Badge></Link>)}</div> : <div className="mt-7 flex flex-col items-center rounded-xl border border-dashed border-border px-4 py-10 text-center"><TrendingUp size={20} className="text-muted-foreground" /><p className="mt-3 text-sm font-semibold">No queries yet</p><p className="mt-1 text-xs text-muted-foreground">Your questions will appear here after you ask DataPilot.</p></div>}</section><section className="panel p-6"><div className="flex items-center gap-2"><Sparkles size={17} className="text-primary" /><h2 className="text-sm font-semibold">Try asking</h2></div><p className="mt-1 text-xs text-muted-foreground">Explore approved data with a natural question.</p><div className="mt-5 space-y-2">{suggestions.slice(0, 3).map(item => <Link href={`/app/workspace?q=${encodeURIComponent(item)}`} key={item} className="group flex items-center justify-between gap-3 rounded-lg border border-border p-3 text-xs leading-5 hover:border-primary/40 hover:bg-secondary"><span>{item}</span><ArrowUpRight size={13} className="flex-none text-muted-foreground group-hover:text-primary" /></Link>)}</div></section></div>
-  </div>
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        title="Overview"
+        description={`Active analytics source: ${activeDbLabel}`}
+        badge={
+          <StatusBadge
+            status={database.isPending ? 'pending' : connected ? 'connected' : 'unavailable'}
+            label={database.isPending ? 'Checking source' : connected ? 'Connected' : 'Unavailable'}
+          />
+        }
+        actions={
+          <>
+            <Button variant="outline" size="sm" asChild>
+              <Link href="/app/connections">
+                <PlugZap className="h-3.5 w-3.5" aria-hidden="true" />
+                Connections
+              </Link>
+            </Button>
+            <Button size="sm" asChild>
+              <Link href="/app/workspace">
+                <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                Ask your data
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </Link>
+            </Button>
+          </>
+        }
+      />
+
+      <KpiStrip items={kpis} />
+
+      <div className="grid gap-5 xl:grid-cols-[1.45fr_1fr]">
+        {/* Approved datasets compact table */}
+        <section className="overflow-hidden rounded-lg border border-border bg-card">
+          <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold text-foreground">Approved datasets</h2>
+              <p className="text-xs text-muted-foreground">Tables exposed by server allowlist policy</p>
+            </div>
+            <Link
+              href="/app/explorer"
+              className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-primary hover:underline"
+            >
+              Explorer
+              <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Link>
+          </div>
+
+          {tables.isPending ? (
+            <div className="space-y-2 p-4">
+              {[0, 1, 2, 3].map(i => <Skeleton key={i} className="h-8 w-full" />)}
+            </div>
+          ) : tables.isError ? (
+            <div className="p-4">
+              <ErrorBanner
+                title="Schema unavailable"
+                message="Could not load approved tables for the active connection."
+                onRetry={() => void tables.refetch()}
+              />
+            </div>
+          ) : tableList.length ? (
+            <>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Table</TableHead>
+                    <TableHead className="text-right">Columns</TableHead>
+                    <TableHead className="text-right">Rows</TableHead>
+                    <TableHead className="text-right">Schema</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {tableList.slice(0, 8).map(table => (
+                    <TableRow key={table.name}>
+                      <TableCell className="font-mono text-xs font-medium text-foreground">{table.name}</TableCell>
+                      <TableCell className="text-right text-xs text-muted-foreground">{formatNumber(table.column_count)}</TableCell>
+                      <TableCell className="text-right text-xs text-muted-foreground">
+                        {table.row_count == null ? '—' : formatNumber(table.row_count)}
+                      </TableCell>
+                      <TableCell className="text-right">
+                        <Link
+                          href="/app/explorer"
+                          className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                        >
+                          Inspect
+                        </Link>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+              {tableList.length > 8 && (
+                <div className="border-t border-border px-4 py-2 text-right text-xs text-muted-foreground">
+                  Showing 8 of {tableList.length} tables ·{' '}
+                  <Link href="/app/explorer" className="font-medium text-primary hover:underline">
+                    View all
+                  </Link>
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="p-4">
+              <EmptyState
+                icon={Database}
+                title="No approved tables"
+                description="The current connection policy does not expose any tables for querying."
+              />
+            </div>
+          )}
+        </section>
+
+        {/* Schema-aware quick analysis */}
+        <section className="flex flex-col rounded-lg border border-border bg-card">
+          <div className="border-b border-border px-4 py-3">
+            <h2 className="text-sm font-semibold text-foreground">Quick analysis</h2>
+            <p className="text-xs text-muted-foreground">Starter questions matched to the active schema</p>
+          </div>
+          <div className="divide-y divide-border">
+            {suggestions.map(prompt => (
+              <Link
+                key={prompt}
+                href={`/app/workspace?q=${encodeURIComponent(prompt)}`}
+                className="group flex items-center justify-between gap-3 px-4 py-3 text-xs leading-snug text-foreground transition-colors hover:bg-surface-2/60"
+              >
+                <span>{prompt}</span>
+                <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-primary" aria-hidden="true" />
+              </Link>
+            ))}
+          </div>
+        </section>
+      </div>
+
+      <div className="grid gap-5 xl:grid-cols-[1.45fr_1fr]">
+        {/* Recent activity (explicitly distinguishes persistent vs session-only) */}
+        <section className="overflow-hidden rounded-lg border border-border bg-card">
+          <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-semibold text-foreground">Recent activity</h2>
+              <span className="rounded border border-border bg-surface-2 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                {recent.isError ? 'Session only' : 'Persistent history'}
+              </span>
+            </div>
+            <Link
+              href="/app/history"
+              className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-primary hover:underline"
+            >
+              View history
+              <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Link>
+          </div>
+
+          {recent.isPending ? (
+            <div className="space-y-2 p-4">
+              {[0, 1, 2].map(i => <Skeleton key={i} className="h-11 w-full" />)}
+            </div>
+          ) : recent.isError ? (
+            <div className="space-y-3 p-4">
+              <p className="text-xs text-muted-foreground">
+                Persistent query history is unavailable right now. Showing activity from this browser session only.
+              </p>
+              {sessionHistory.length ? (
+                <div className="divide-y divide-border overflow-hidden rounded-md border border-border">
+                  {sessionHistory.slice(0, 5).map(item => (
+                    <Link
+                      key={item.request_id}
+                      href="/app/inspector"
+                      className="flex items-center justify-between gap-3 px-3.5 py-2.5 transition-colors hover:bg-surface-2/60"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-medium text-foreground">{item.question}</p>
+                        <p className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                          {formatNumber(item.metrics.total_latency_ms)} ms
+                        </p>
+                      </div>
+                      <StatusBadge status={item.status} />
+                    </Link>
+                  ))}
+                </div>
+              ) : (
+                <EmptyState
+                  icon={Clock3}
+                  title="No session activity yet"
+                  description="Questions asked in this browser session will appear here until persistent history is reachable."
+                  className="border-0 bg-transparent py-8"
+                />
+              )}
+            </div>
+          ) : persistentItems.length ? (
+            <div className="divide-y divide-border">
+              {persistentItems.map(item => (
+                <Link
+                  key={item.id}
+                  href="/app/history"
+                  className="flex items-center justify-between gap-3 px-4 py-2.5 transition-colors hover:bg-surface-2/60"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-xs font-medium text-foreground">{item.question}</p>
+                    <p className="mt-0.5 text-[11px] text-muted-foreground tabular-nums">
+                      {item.connection_name || item.connection_id} · {formatNumber(item.duration_ms)} ms
+                      {item.row_count != null ? ` · ${formatNumber(item.row_count)} rows` : ''}
+                    </p>
+                  </div>
+                  <StatusBadge status={item.status} />
+                </Link>
+              ))}
+            </div>
+          ) : (
+            <div className="p-4">
+              <EmptyState
+                icon={Clock3}
+                title="No queries yet"
+                description="Ask a question in the AI Workspace to populate your private query history."
+                className="border-0 bg-transparent py-8"
+                action={
+                  <Button size="sm" asChild>
+                    <Link href="/app/workspace">Open AI Workspace</Link>
+                  </Button>
+                }
+              />
+            </div>
+          )}
+        </section>
+
+        {/* System posture */}
+        <section className="rounded-lg border border-border bg-card">
+          <div className="flex items-center justify-between border-b border-border px-4 py-3">
+            <h2 className="text-sm font-semibold text-foreground">System status</h2>
+            <ShieldCheck className="h-4 w-4 text-primary" aria-hidden="true" />
+          </div>
+          <dl className="divide-y divide-border text-xs">
+            <div className="flex items-center justify-between gap-3 px-4 py-2.5">
+              <dt className="text-muted-foreground">Analytics database</dt>
+              <dd>
+                <StatusBadge
+                  status={database.isPending ? 'pending' : connected ? 'connected' : 'unavailable'}
+                  label={database.isPending ? 'Checking' : connected ? 'Connected' : 'Unavailable'}
+                />
+              </dd>
+            </div>
+            <div className="flex items-center justify-between gap-3 px-4 py-2.5">
+              <dt className="text-muted-foreground">SQL policy enforcement</dt>
+              <dd className="font-medium text-foreground">Server-side AST</dd>
+            </div>
+            <div className="flex items-center justify-between gap-3 px-4 py-2.5">
+              <dt className="text-muted-foreground">Execution mode</dt>
+              <dd className="font-medium text-foreground">Read-only</dd>
+            </div>
+            <div className="flex items-center justify-between gap-3 px-4 py-2.5">
+              <dt className="text-muted-foreground">AI provider readiness</dt>
+              <dd><StatusBadge status="unknown" label="Checked on ask" showIcon={false} /></dd>
+            </div>
+            <div className="flex items-center justify-between gap-3 px-4 py-2.5">
+              <dt className="text-muted-foreground">Guardrail rejections</dt>
+              <dd className="font-mono font-medium text-foreground tabular-nums">
+                {metrics.data ? formatNumber(metrics.data.guardrailRejections) : 'Unavailable'}
+              </dd>
+            </div>
+          </dl>
+        </section>
+      </div>
+    </div>
+  )
 }

@@ -7,9 +7,9 @@ test('public landing page presents the product cleanly with no console errors', 
   page.on('pageerror', err => errors.push(err.message))
   page.on('response', res => { if (res.status() >= 400) failedUrls.push(`${res.status()} ${res.url()}`) })
   await page.goto('/')
-  await expect(page.getByRole('heading', { name: /Analytics you can trust/ })).toBeVisible()
+  await expect(page.getByRole('heading', { name: /Ask your data.*Trust the answer/i })).toBeVisible()
   await expect(page.getByRole('link', { name: 'Get Started' }).first()).toHaveAttribute('href', '/signup')
-  await expect(page.getByText('Guardrails by design')).toBeVisible()
+  await expect(page.getByText('SQL guardrails & read-only execution')).toBeVisible()
   await expect(page.getByRole('navigation', { name: 'Footer navigation' })).toBeVisible()
   expect(failedUrls, 'Unexpected failed network requests').toEqual([])
   expect(errors).toEqual([])
@@ -30,11 +30,11 @@ test('landing page renders without horizontal overflow across viewports', async 
 
 test('login, signup and password reset pages remain accessible', async ({ page }) => {
   await page.goto('/login')
-  await expect(page.getByRole('heading', { name: 'Welcome back.' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Sign in to DataPilot' })).toBeVisible()
   await page.getByRole('link', { name: 'Create an account' }).click()
-  await expect(page.getByRole('heading', { name: 'Create your workspace.' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Create your workspace' })).toBeVisible()
   await page.goto('/forgot-password')
-  await expect(page.getByRole('heading', { name: 'Reset your password.' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Reset your password' })).toBeVisible()
 })
 
 test('protected workspace routes and APIs deny unauthenticated visitors', async ({ page, request }) => {

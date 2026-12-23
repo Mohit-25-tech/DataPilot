@@ -2,18 +2,415 @@
 
 import { useState } from 'react'
 import Link from 'next/link'
-import { Activity, ArrowRight, Clock3, GitBranch, LockKeyhole, Wrench } from 'lucide-react'
+import {
+  Activity,
+  ArrowRight,
+  ChevronDown,
+  ChevronRight,
+  Clock3,
+  Cpu,
+  GitBranch,
+  LockKeyhole,
+  RefreshCw,
+  ShieldAlert,
+  Wrench,
+} from 'lucide-react'
 import { useHistory } from '@/components/providers'
+import { EmptyState } from '@/components/shared/empty-state'
+import { KpiStrip } from '@/components/shared/kpi-strip'
+import { PageHeader } from '@/components/shared/page-header'
+import { SqlCodeBlock } from '@/components/shared/sql-code-block'
+import { StatusBadge } from '@/components/shared/status-badge'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { formatNumber } from '@/lib/utils'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
+import { cn, formatNumber } from '@/lib/utils'
+
+function stepDotClass(status: string): string {
+  const s = status.toLowerCase()
+  if (s === 'failed' || s === 'error' || s === 'rejected') return 'bg-destructive border-destructive/30'
+  if (s === 'timeout' || s === 'warning') return 'bg-warning border-warning/30'
+  if (s === 'skipped') return 'bg-muted-foreground/50 border-border'
+  return 'bg-success border-success/30'
+}
 
 export function Inspector() {
   const { history } = useHistory()
   const [selected, setSelected] = useState<string | null>(null)
+  const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({})
+
   const response = history.find(item => item.request_id === selected) || history[0]
   const trace = response?.agent.trace || []
-  return <div><div className="eyebrow mb-3">AGENT INSPECTOR</div><div className="flex flex-wrap items-start justify-between gap-5"><div><h1 className="page-title">Every step, accounted for.</h1><p className="page-subtitle">Follow the agent workflow, tool calls, security decisions, and provider fallback.</p></div><Badge className="mt-2"><LockKeyhole size={12} /> Sanitized trace only</Badge></div>
-    {!response ? <div className="panel mt-8 flex flex-col items-center px-6 py-20 text-center"><Activity size={28} className="text-primary" /><h2 className="mt-5 text-lg font-semibold">No agent run to inspect</h2><p className="mt-2 max-w-md text-sm leading-6 text-muted-foreground">The inspector shows requests made in this browser session. Start a query to see its workflow.</p><Button asChild className="mt-6"><Link href="/app/workspace">Open AI Workspace <ArrowRight size={14} /></Link></Button></div> : <div className="mt-8 grid gap-5 xl:grid-cols-[260px_minmax(0,1fr)]"><aside className="panel h-fit p-3"><div className="tiny-label px-3 py-3">Session requests</div><div className="space-y-1">{history.map(item => <button key={item.request_id} onClick={() => setSelected(item.request_id)} className={`w-full rounded-lg px-3 py-3 text-left ${response.request_id === item.request_id ? 'bg-primary/10' : 'hover:bg-secondary'}`}><div className="truncate text-xs font-medium">{item.question}</div><div className="mt-1 text-[11px] text-muted-foreground">{item.status.replaceAll('_', ' ')} · {formatNumber(item.metrics.total_latency_ms)} ms</div></button>)}</div></aside><div className="min-w-0 space-y-5"><section className="panel p-6"><div className="flex flex-wrap items-start justify-between gap-3"><div><div className="tiny-label">Request summary</div><h2 className="mt-2 text-base font-semibold">{response.question}</h2></div><Badge className={response.status === 'completed' ? 'text-emerald-300' : 'text-amber-300'}>{response.status.replaceAll('_', ' ')}</Badge></div><div className="mt-6 grid gap-4 sm:grid-cols-4">{[{ name: 'Nodes', value: trace.filter(item => item.node !== 'llm_attempt').length }, { name: 'MCP calls', value: response.agent.tool_call_count }, { name: 'SQL repairs', value: response.agent.retry_count }, { name: 'Fallbacks', value: response.metrics.fallback_count }].map(stat => <div key={stat.name} className="panel-soft p-4"><div className="tiny-label">{stat.name}</div><div className="mt-3 text-2xl font-semibold">{stat.value}</div></div>)}</div></section><section className="panel p-6"><div className="flex items-center gap-2"><GitBranch size={16} className="text-primary" /><h2 className="text-sm font-semibold">Execution timeline</h2></div><p className="mt-1 text-xs text-muted-foreground">Durations are measured by the backend. No hidden reasoning or prompts are displayed.</p><div className="mt-6 border-l border-border pl-5">{trace.length ? trace.map((step, index) => <div key={index} className="relative border-b border-border py-4 last:border-b-0"><span className={`absolute -left-[25px] top-5 h-2.5 w-2.5 rounded-full border-2 border-card ${step.status === 'failed' ? 'bg-destructive' : 'bg-primary'}`} /><div className="flex flex-wrap items-start justify-between gap-2"><div><div className="text-xs font-semibold">{step.node.replaceAll('_', ' ')}</div><div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">{step.tool && <span className="flex items-center gap-1"><Wrench size={11} />{step.tool}</span>}{step.route && <span>Route: {step.route}</span>}{step.retry_attempt > 0 && <span>Repair #{step.retry_attempt}</span>}{step.code && <Badge className="text-amber-300">{step.code}</Badge>}</div></div><span className="flex items-center gap-1 text-[11px] text-muted-foreground"><Clock3 size={11} />{formatNumber(step.duration_ms, 1)} ms</span></div></div>) : <p className="py-5 text-xs text-muted-foreground">No node trace was returned.</p>}</div></section><section className="panel p-6"><h2 className="text-sm font-semibold">Provider routing</h2><div className="mt-4 space-y-3">{response.metrics.provider_attempts.length ? response.metrics.provider_attempts.map((attempt, index) => <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border p-4" key={index}><div><div className="text-xs font-semibold">{attempt.provider} <span className="text-muted-foreground font-normal">/ {attempt.model}</span></div><p className="mt-1 text-[11px] text-muted-foreground">{attempt.task} · {formatNumber(attempt.latency_ms)} ms · {attempt.input_tokens ?? '—'} in / {attempt.output_tokens ?? '—'} out</p></div><Badge className={attempt.status === 'completed' ? 'text-emerald-300' : 'text-rose-300'}>{attempt.status}{attempt.reason ? ` · ${attempt.reason}` : ''}</Badge></div>) : <p className="text-xs text-muted-foreground">This request did not report a model attempt.</p>}</div></section></div></div>}
-  </div>
+  const maxStepMs = Math.max(1, ...trace.map(step => Math.max(0, step.duration_ms || 0)))
+  const nodeCount = trace.filter(item => item.node !== 'llm_attempt').length
+  const sqlValidated = response?.validation?.allowed === true
+  const violations = response?.validation?.violations || []
+
+  function toggleStep(key: string) {
+    setExpandedSteps(prev => ({ ...prev, [key]: !prev[key] }))
+  }
+
+  return (
+    <div className="space-y-5">
+      <PageHeader
+        title="Agent Inspector"
+        description="Inspect execution timelines, MCP tool calls, SQL guardrails, and provider fallbacks for this session."
+        badge={
+          <Badge variant="outline">
+            <LockKeyhole className="h-3 w-3 text-success" aria-hidden="true" />
+            Sanitized trace only
+          </Badge>
+        }
+      />
+
+      {!response ? (
+        <EmptyState
+          icon={Activity}
+          title="No agent run to inspect"
+          description="The inspector displays sanitized execution traces for requests executed in this browser session. Run a question in the AI Workspace to inspect its workflow."
+          action={
+            <Button asChild size="sm">
+              <Link href="/app/workspace">
+                Open AI Workspace
+                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </Link>
+            </Button>
+          }
+        />
+      ) : (
+        <div className="grid gap-5 xl:grid-cols-[270px_minmax(0,1fr)]">
+          <aside className="h-fit min-w-0 overflow-hidden rounded-lg border border-border bg-card">
+            <div className="flex items-center justify-between border-b border-border bg-surface-2 px-3.5 py-2.5">
+              <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Session requests
+              </span>
+              <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
+                {history.length}
+              </span>
+            </div>
+            <div className="divide-y divide-border" role="listbox" aria-label="Session agent requests">
+              {history.map(item => {
+                const isActive = response.request_id === item.request_id
+                return (
+                  <button
+                    key={item.request_id}
+                    type="button"
+                    role="option"
+                    aria-selected={isActive}
+                    onClick={() => {
+                      setSelected(item.request_id)
+                      setExpandedSteps({})
+                    }}
+                    className={cn(
+                      'relative w-full px-3.5 py-3 text-left transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring',
+                      isActive ? 'bg-surface-2' : 'hover:bg-surface-2/60',
+                    )}
+                  >
+                    {isActive && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute inset-y-0 left-0 w-0.5 bg-primary"
+                      />
+                    )}
+                    <div className="truncate text-xs font-medium text-foreground">{item.question}</div>
+                    <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                      <span className="capitalize">{item.status.replaceAll('_', ' ')}</span>
+                      <span className="font-mono tabular-nums">
+                        {formatNumber(item.metrics.total_latency_ms)} ms
+                      </span>
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          </aside>
+
+          <div className="min-w-0 space-y-5">
+            <section className="rounded-lg border border-border bg-card p-4 sm:p-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                    <span className="font-semibold uppercase tracking-wider">Request</span>
+                    <code className="rounded border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-foreground">
+                      {response.request_id}
+                    </code>
+                    {response.intent && (
+                      <span className="rounded border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-[10px]">
+                        {response.intent}
+                      </span>
+                    )}
+                  </div>
+                  <h2 className="break-words text-sm font-semibold text-foreground sm:text-base">
+                    {response.question}
+                  </h2>
+                </div>
+                <StatusBadge status={response.status} />
+              </div>
+              <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-border pt-3 text-xs text-muted-foreground">
+                <span className="inline-flex items-center gap-1.5">
+                  <Clock3 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Total latency:{' '}
+                  <strong className="font-mono font-medium text-foreground tabular-nums">
+                    {formatNumber(response.metrics.total_latency_ms)} ms
+                  </strong>
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
+                  Model:{' '}
+                  <strong className="font-mono font-medium text-foreground">
+                    {response.metrics.model_identifier || 'Unavailable'}
+                  </strong>
+                </span>
+                {response.validation && (
+                  <span className="inline-flex items-center gap-1.5">
+                    {sqlValidated ? (
+                      <LockKeyhole className="h-3.5 w-3.5 text-success" aria-hidden="true" />
+                    ) : (
+                      <ShieldAlert className="h-3.5 w-3.5 text-destructive" aria-hidden="true" />
+                    )}
+                    SQL validation:{' '}
+                    <strong className={cn('font-medium', sqlValidated ? 'text-success' : 'text-destructive')}>
+                      {sqlValidated ? 'Allowed' : 'Blocked'}
+                    </strong>
+                  </span>
+                )}
+              </div>
+            </section>
+
+            <KpiStrip
+              items={[
+                { label: 'Nodes', value: formatNumber(nodeCount), icon: GitBranch },
+                { label: 'MCP calls', value: formatNumber(response.agent.tool_call_count), icon: Wrench },
+                {
+                  label: 'SQL repairs',
+                  value: formatNumber(response.agent.retry_count),
+                  icon: RefreshCw,
+                  tone: response.agent.retry_count > 0 ? 'warning' : 'default',
+                },
+                {
+                  label: 'Fallbacks',
+                  value: formatNumber(response.metrics.fallback_count),
+                  icon: Activity,
+                  tone: response.metrics.fallback_count > 0 ? 'warning' : 'default',
+                },
+              ]}
+            />
+
+            <section className="overflow-hidden rounded-lg border border-border bg-card">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-2 px-4 py-3">
+                <div className="flex items-center gap-2">
+                  <GitBranch className="h-4 w-4 text-primary" aria-hidden="true" />
+                  <h2 className="text-sm font-semibold text-foreground">Execution timeline</h2>
+                </div>
+                <span className="text-[11px] text-muted-foreground">
+                  Measured backend durations · no hidden prompts or reasoning
+                </span>
+              </div>
+
+              {trace.length ? (
+                <ol className="divide-y divide-border">
+                  {trace.map((step, index) => {
+                    const stepKey = `${response.request_id}-${index}`
+                    const isExpanded = Boolean(expandedSteps[stepKey])
+                    const barPct = Math.max(2, Math.min(100, ((step.duration_ms || 0) / maxStepMs) * 100))
+                    const label = step.node.replaceAll('_', ' ')
+                    return (
+                      <li key={stepKey} className="bg-card">
+                        <button
+                          type="button"
+                          aria-expanded={isExpanded}
+                          onClick={() => toggleStep(stepKey)}
+                          className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-surface-2/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:grid-cols-[minmax(0,1.4fr)_minmax(100px,0.8fr)_auto]"
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            {isExpanded ? (
+                              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                            ) : (
+                              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                            )}
+                            <span
+                              aria-hidden="true"
+                              className={cn('h-2 w-2 shrink-0 rounded-full border-2', stepDotClass(step.status))}
+                            />
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-xs font-semibold text-foreground">{label}</span>
+                                {step.retry_attempt > 0 && (
+                                  <Badge variant="warning">Repair #{step.retry_attempt}</Badge>
+                                )}
+                                {step.code && <Badge variant="warning">{step.code}</Badge>}
+                              </div>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-muted-foreground">
+                                {step.tool && (
+                                  <span className="inline-flex items-center gap-1 font-mono">
+                                    <Wrench className="h-3 w-3" aria-hidden="true" />
+                                    {step.tool}
+                                  </span>
+                                )}
+                                {step.route && <span>Route: {step.route}</span>}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="hidden h-1.5 w-full overflow-hidden rounded-full bg-surface-3 sm:block" aria-hidden="true">
+                            <div
+                              className={cn(
+                                'h-full rounded-full',
+                                step.status === 'failed'
+                                  ? 'bg-destructive'
+                                  : step.status === 'timeout'
+                                    ? 'bg-warning'
+                                    : 'bg-primary',
+                              )}
+                              style={{ width: `${barPct}%` }}
+                            />
+                          </div>
+
+                          <div className="flex items-center gap-2.5">
+                            <StatusBadge status={step.status} showIcon={false} />
+                            <span className="min-w-[68px] text-right font-mono text-[11px] text-muted-foreground tabular-nums">
+                              {formatNumber(step.duration_ms, 1)} ms
+                            </span>
+                          </div>
+                        </button>
+
+                        {isExpanded && (
+                          <div className="border-t border-border bg-surface-2/40 px-4 py-3 text-xs">
+                            <dl className="grid gap-3 sm:grid-cols-3 lg:grid-cols-5">
+                              <div>
+                                <dt className="text-[11px] text-muted-foreground">Node</dt>
+                                <dd className="mt-0.5 font-mono text-foreground">{step.node}</dd>
+                              </div>
+                              <div>
+                                <dt className="text-[11px] text-muted-foreground">Status</dt>
+                                <dd className="mt-0.5 capitalize text-foreground">{step.status.replaceAll('_', ' ')}</dd>
+                              </div>
+                              <div>
+                                <dt className="text-[11px] text-muted-foreground">Tool</dt>
+                                <dd className="mt-0.5 font-mono text-foreground">{step.tool || 'None'}</dd>
+                              </div>
+                              <div>
+                                <dt className="text-[11px] text-muted-foreground">Route</dt>
+                                <dd className="mt-0.5 font-mono text-foreground">{step.route || '—'}</dd>
+                              </div>
+                              <div>
+                                <dt className="text-[11px] text-muted-foreground">Duration</dt>
+                                <dd className="mt-0.5 font-mono text-foreground tabular-nums">
+                                  {formatNumber(step.duration_ms, 2)} ms
+                                </dd>
+                              </div>
+                            </dl>
+                          </div>
+                        )}
+                      </li>
+                    )
+                  })}
+                </ol>
+              ) : (
+                <p className="px-4 py-6 text-xs text-muted-foreground">No execution trace was returned for this request.</p>
+              )}
+            </section>
+
+            <section className="overflow-hidden rounded-lg border border-border bg-card">
+              <div className="border-b border-border bg-surface-2 px-4 py-3">
+                <h2 className="text-sm font-semibold text-foreground">Provider routing</h2>
+                <p className="mt-0.5 text-[11px] text-muted-foreground">
+                  Ordered LLM attempts reported for this request, including fallback reasons and token counts.
+                </p>
+              </div>
+              {response.metrics.provider_attempts.length ? (
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Provider / Model</TableHead>
+                      <TableHead>Task</TableHead>
+                      <TableHead>Status</TableHead>
+                      <TableHead className="text-right">Latency</TableHead>
+                      <TableHead className="text-right">Tokens (in / out)</TableHead>
+                      <TableHead className="text-right">Est. cost</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {response.metrics.provider_attempts.map((attempt, index) => (
+                      <TableRow key={`${attempt.provider}-${attempt.model}-${index}`}>
+                        <TableCell className="whitespace-nowrap">
+                          <span className="font-medium text-foreground">{attempt.provider}</span>
+                          <span className="text-muted-foreground"> / </span>
+                          <span className="font-mono text-xs text-muted-foreground">{attempt.model}</span>
+                        </TableCell>
+                        <TableCell className="font-mono text-xs text-muted-foreground">{attempt.task}</TableCell>
+                        <TableCell>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <StatusBadge status={attempt.status} />
+                            {attempt.reason && (
+                              <span className="font-mono text-[11px] text-muted-foreground">{attempt.reason}</span>
+                            )}
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-xs tabular-nums">
+                          {formatNumber(attempt.latency_ms)} ms
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-xs text-muted-foreground tabular-nums">
+                          {attempt.input_tokens ?? '—'} / {attempt.output_tokens ?? '—'}
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-xs text-muted-foreground tabular-nums">
+                          {attempt.estimated_cost_usd ? `$${attempt.estimated_cost_usd}` : 'Unavailable'}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              ) : (
+                <p className="px-4 py-6 text-xs text-muted-foreground">This request did not report any model attempts.</p>
+              )}
+            </section>
+
+            {(response.sql || violations.length > 0) && (
+              <section className="space-y-3 rounded-lg border border-border bg-card p-4 sm:p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-foreground">SQL guardrail inspection</h2>
+                  {response.validation && (
+                    <StatusBadge
+                      status={sqlValidated ? 'approved' : 'rejected'}
+                      label={sqlValidated ? 'Validated' : 'Rejected'}
+                    />
+                  )}
+                </div>
+                {response.sql && (
+                  <SqlCodeBlock
+                    sql={response.sql}
+                    label={
+                      sqlValidated
+                        ? 'Validated SQL'
+                        : response.validation
+                          ? 'Rejected SQL'
+                          : 'Proposed SQL (not validated)'
+                    }
+                    validated={sqlValidated}
+                  />
+                )}
+                {violations.length > 0 && (
+                  <ul className="space-y-1.5 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs">
+                    {violations.map((v, i) => (
+                      <li key={`${v.code}-${i}`} className="flex flex-wrap items-baseline gap-2">
+                        <code className="font-mono font-semibold text-destructive">{v.code}</code>
+                        <span className="text-muted-foreground">{v.message}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  )
 }

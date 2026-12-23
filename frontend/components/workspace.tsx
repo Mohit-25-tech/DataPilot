@@ -1,26 +1,231 @@
 'use client'
 
+import Link from 'next/link'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { ArrowRight, BookmarkPlus, CheckCircle2, Clock3, Command, CornerDownLeft, RotateCcw, Send, ShieldCheck, Sparkles, Square, WandSparkles } from 'lucide-react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+  ArrowRight,
+  ArrowUpRight,
+  BarChart3,
+  BookmarkPlus,
+  CornerDownLeft,
+  Database,
+  Loader2,
+  PanelRightClose,
+  PanelRightOpen,
+  Send,
+  ShieldCheck,
+  Sparkles,
+  Square,
+  Wrench,
+} from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
-import { useHistory, useActiveConnection } from '@/components/providers'
+import { useActiveConnection, useHistory } from '@/components/providers'
 import { QueryResults, SqlBlock } from '@/components/query-results'
+import { ErrorBanner } from '@/components/shared/error-banner'
+import { PageHeader } from '@/components/shared/page-header'
+import { StatusBadge } from '@/components/shared/status-badge'
 import { Button } from '@/components/ui/button'
-import { Badge } from '@/components/ui/badge'
-import type { AgentResponse } from '@/lib/types'
-import { formatNumber } from '@/lib/utils'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { toast } from '@/components/ui/sonner'
+import { CHINOOK_SUGGESTIONS, suggestionsForTables } from '@/lib/suggestions'
+import type { AgentResponse, SavedChartType } from '@/lib/types'
+import { cn, formatNumber } from '@/lib/utils'
 
-export const suggestions = [
-  'How many customers are in each country?',
-  'Which genres have the most tracks?',
-  'What is total invoice revenue by country?',
-  'Show the five longest tracks and their albums.',
-]
+export { CHINOOK_SUGGESTIONS as suggestions }
 
-function StatusBadge({ response }: { response: AgentResponse }) {
-  const positive = response.status === 'completed'
-  return <Badge className={positive ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300' : response.status === 'rejected' ? 'border-rose-500/30 bg-rose-500/10 text-rose-300' : 'border-amber-500/30 bg-amber-500/10 text-amber-300'}>{positive ? <CheckCircle2 size={12} /> : <ShieldCheck size={12} />}{response.status.replaceAll('_', ' ')}</Badge>
+const CHART_TYPES: SavedChartType[] = ['bar', 'line', 'pie', 'scatter', 'kpi', 'table']
+
+function friendlyErrorCopy(error: ApiError | Error): { title: string; message: string } {
+  if (error instanceof ApiError) {
+    switch (error.code) {
+      case 'LLM_INVALID_MODEL':
+        return { title: 'Model configuration error', message: 'The configured AI model is unavailable on the provider account. Contact an administrator.' }
+      case 'LLM_MALFORMED_OUTPUT':
+        return { title: 'Unexpected model response', message: 'The AI provider returned an invalid structured response. Please retry your question.' }
+      case 'LLM_RATE_LIMIT':
+        return { title: 'Rate limit reached', message: 'The provider temporarily throttled requests. Wait a moment and retry.' }
+      case 'CLIENT_TIMEOUT':
+        return { title: 'Request timed out', message: error.message }
+      case 'CONNECTION_FAILED':
+        return { title: 'Backend unreachable', message: error.message }
+      default:
+        if (error.status === 401 || error.status === 403) {
+          return { title: 'Authorization required', message: 'Your session may have expired. Sign in again to continue.' }
+        }
+        return { title: 'Request failed', message: error.message }
+    }
+  }
+  return { title: 'Request failed', message: 'The request could not be completed.' }
+}
+
+function ExecutionDetailsContent({ latest, dialect }: { latest: AgentResponse | undefined; dialect?: string }) {
+  if (!latest) {
+    return (
+      <div className="flex flex-col items-center justify-center rounded-md border border-dashed border-border px-4 py-10 text-center">
+        <ShieldCheck className="h-5 w-5 text-muted-foreground" aria-hidden="true" />
+        <p className="mt-2.5 text-xs font-medium text-foreground">No execution yet</p>
+        <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+          Run a question to inspect SQL validation, provider routing, token usage, and trace timings.
+        </p>
+      </div>
+    )
+  }
+
+  const maxStepMs = Math.max(
+    1,
+    ...latest.agent.trace.filter(item => item.node !== 'llm_attempt').map(item => item.duration_ms),
+  )
+
+  return (
+    <Tabs defaultValue="summary" className="w-full">
+      <TabsList className="w-full">
+        <TabsTrigger value="summary" className="flex-1">Summary</TabsTrigger>
+        <TabsTrigger value="trace" className="flex-1">Trace</TabsTrigger>
+      </TabsList>
+
+      <TabsContent value="summary" className="space-y-4">
+        <div className="grid grid-cols-2 gap-px overflow-hidden rounded-md border border-border bg-border">
+          <div className="bg-card p-3">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Latency</div>
+            <div className="mt-1 font-mono text-sm font-semibold tabular-nums">
+              {formatNumber(latest.metrics.total_latency_ms)} ms
+            </div>
+          </div>
+          <div className="bg-card p-3">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Provider</div>
+            <div className="mt-1 truncate text-sm font-semibold">
+              {latest.metrics.provider_attempts.at(-1)?.provider || 'Not used'}
+            </div>
+          </div>
+        </div>
+
+        <dl className="divide-y divide-border overflow-hidden rounded-md border border-border bg-card text-xs">
+          <div className="flex items-center justify-between gap-2 px-3 py-2">
+            <dt className="text-muted-foreground">Status</dt>
+            <dd><StatusBadge status={latest.status} /></dd>
+          </div>
+          <div className="flex items-center justify-between gap-2 px-3 py-2">
+            <dt className="text-muted-foreground">Model</dt>
+            <dd className="max-w-[160px] truncate font-mono text-[11px]">{latest.metrics.model_identifier || 'Unavailable'}</dd>
+          </div>
+          <div className="flex items-center justify-between gap-2 px-3 py-2">
+            <dt className="text-muted-foreground">Tokens in / out</dt>
+            <dd className="font-mono text-[11px] tabular-nums">
+              {latest.metrics.input_tokens ?? '—'} / {latest.metrics.output_tokens ?? '—'}
+            </dd>
+          </div>
+          <div className="flex items-center justify-between gap-2 px-3 py-2">
+            <dt className="text-muted-foreground">Estimated cost</dt>
+            <dd className="font-mono text-[11px] tabular-nums">
+              {latest.metrics.estimated_cost_usd == null ? 'Unavailable' : `$${latest.metrics.estimated_cost_usd}`}
+            </dd>
+          </div>
+          <div className="flex items-center justify-between gap-2 px-3 py-2">
+            <dt className="text-muted-foreground">SQL validation</dt>
+            <dd className={cn('font-medium', latest.validation?.allowed ? 'text-success' : latest.validation ? 'text-destructive' : 'text-muted-foreground')}>
+              {latest.validation?.allowed ? 'Approved' : latest.validation ? 'Rejected' : 'Not run'}
+            </dd>
+          </div>
+          <div className="flex items-center justify-between gap-2 px-3 py-2">
+            <dt className="text-muted-foreground">Repair attempts</dt>
+            <dd className="font-mono text-[11px] tabular-nums">{latest.agent.retry_count}</dd>
+          </div>
+          <div className="flex items-center justify-between gap-2 px-3 py-2">
+            <dt className="text-muted-foreground">MCP tool calls</dt>
+            <dd className="font-mono text-[11px] tabular-nums">{latest.agent.tool_call_count}</dd>
+          </div>
+          <div className="flex items-center justify-between gap-2 px-3 py-2">
+            <dt className="text-muted-foreground">Fallbacks</dt>
+            <dd className="font-mono text-[11px] tabular-nums">{latest.metrics.fallback_count}</dd>
+          </div>
+        </dl>
+
+        {latest.sql && <SqlBlock sql={latest.sql} dialect={dialect} />}
+
+        {latest.metrics.provider_attempts.length > 0 && (
+          <div className="space-y-1.5">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Provider route</div>
+            <div className="divide-y divide-border overflow-hidden rounded-md border border-border bg-card">
+              {latest.metrics.provider_attempts.map((attempt, index) => (
+                <div key={index} className="flex items-center justify-between gap-2 px-3 py-2 text-[11px]">
+                  <div className="min-w-0">
+                    <span className="font-medium text-foreground">{attempt.provider}</span>
+                    <span className="text-muted-foreground"> · {attempt.task}</span>
+                  </div>
+                  <span className={cn('shrink-0 font-mono', attempt.status === 'failed' ? 'text-destructive' : 'text-success')}>
+                    {attempt.status}
+                    {attempt.reason ? ` (${attempt.reason})` : ''}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </TabsContent>
+
+      <TabsContent value="trace" className="space-y-3">
+        <div className="divide-y divide-border overflow-hidden rounded-md border border-border bg-card">
+          {latest.agent.trace.filter(step => step.node !== 'llm_attempt').length ? (
+            latest.agent.trace
+              .filter(step => step.node !== 'llm_attempt')
+              .map((step, index) => {
+                const widthPct = Math.max(4, Math.round((step.duration_ms / maxStepMs) * 100))
+                return (
+                  <div key={`${step.node}-${index}`} className="space-y-1 px-3 py-2.5">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="truncate font-mono text-[11px] font-medium text-foreground">
+                        {step.node.replaceAll('_', ' ')}
+                      </span>
+                      <span className="shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
+                        {formatNumber(step.duration_ms, 1)} ms
+                      </span>
+                    </div>
+                    <div className="h-1.5 overflow-hidden rounded-full bg-surface-2">
+                      <div
+                        className={cn('h-full rounded-full', step.status === 'failed' ? 'bg-destructive' : 'bg-primary')}
+                        style={{ width: `${widthPct}%` }}
+                      />
+                    </div>
+                    {(step.tool || step.code) && (
+                      <div className="flex flex-wrap items-center gap-2 text-[10px] text-muted-foreground">
+                        {step.tool && (
+                          <span className="inline-flex items-center gap-1">
+                            <Wrench className="h-2.5 w-2.5" aria-hidden="true" />
+                            {step.tool}
+                          </span>
+                        )}
+                        {step.code && <span className="font-mono text-warning">{step.code}</span>}
+                      </div>
+                    )}
+                  </div>
+                )
+              })
+          ) : (
+            <p className="p-4 text-xs text-muted-foreground">No node trace returned.</p>
+          )}
+        </div>
+        <Button size="sm" variant="outline" asChild className="w-full">
+          <Link href="/app/inspector">
+            Open Agent Inspector
+            <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </Link>
+        </Button>
+      </TabsContent>
+    </Tabs>
+  )
 }
 
 export function Workspace() {
@@ -28,42 +233,115 @@ export function Workspace() {
   const { history, add } = useHistory()
   const { activeConnectionId } = useActiveConnection()
   const [question, setQuestion] = useState('')
-  const [error, setError] = useState('')
-  const [saveNotice, setSaveNotice] = useState('')
+  const [error, setError] = useState<{ title: string; message: string } | null>(null)
+  const [cancelledNote, setCancelledNote] = useState(false)
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
   const [lastQuestion, setLastQuestion] = useState('')
+  const [panelOpen, setPanelOpen] = useState(true)
+  const [mobileDetailsOpen, setMobileDetailsOpen] = useState(false)
+  const [saveNotice, setSaveNotice] = useState('')
+  const [chartDialogOpen, setChartDialogOpen] = useState(false)
+  const [chartTitle, setChartTitle] = useState('')
+  const [chartType, setChartType] = useState<SavedChartType>('bar')
   const abortRef = useRef<AbortController | null>(null)
+
+  const tablesQuery = useQuery({
+    queryKey: ['tables', activeConnectionId],
+    queryFn: ({ signal }) => api.tables(signal, activeConnectionId),
+    retry: false,
+  })
+  const activeDbName =
+    tablesQuery.data?.database.database_name || (activeConnectionId === 'demo' ? 'Chinook Demo' : 'Connected database')
+  const activeDialect = tablesQuery.data?.database.database_type?.toLowerCase()
+  const suggestedPrompts = suggestionsForTables(tablesQuery.data?.tables.map(table => table.name))
+
   useEffect(() => {
     const preset = new URLSearchParams(window.location.search).get('q')
     if (!preset) return
     const id = window.setTimeout(() => setQuestion(preset.slice(0, 2000)), 0)
     return () => window.clearTimeout(id)
   }, [])
+
   const mutation = useMutation({
-    mutationFn: ({ text, signal }: { text: string; signal: AbortSignal }) => (
-      activeConnectionId === 'demo' ? api.ask(text, signal) : api.ask(text, signal, activeConnectionId)
-    ),
-    onSuccess: response => { add(response); setError(''); setSaveNotice(''); void queryClient.invalidateQueries({ queryKey: ['workspace-history'] }) },
-    onError: err => { if (err instanceof DOMException && err.name === 'AbortError') return; setError(err instanceof ApiError ? err.message : 'The request could not be completed.') },
+    mutationFn: ({ text, signal }: { text: string; signal: AbortSignal }) =>
+      activeConnectionId === 'demo' ? api.ask(text, signal) : api.ask(text, signal, activeConnectionId),
+    onSuccess: response => {
+      add(response)
+      setError(null)
+      setCancelledNote(false)
+      setSaveNotice('')
+      void queryClient.invalidateQueries({ queryKey: ['workspace-history'] })
+    },
+    onError: err => {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setCancelledNote(true)
+        return
+      }
+      setError(friendlyErrorCopy(err as Error))
+    },
   })
+
   useEffect(() => {
     if (!mutation.isPending) return
     const started = Date.now()
     const reset = window.setTimeout(() => setElapsedSeconds(0), 0)
     const id = window.setInterval(() => setElapsedSeconds(Math.floor((Date.now() - started) / 1000)), 1000)
-    return () => { window.clearTimeout(reset); window.clearInterval(id) }
+    return () => {
+      window.clearTimeout(reset)
+      window.clearInterval(id)
+    }
   }, [mutation.isPending])
+
   const saveQueryMutation = useMutation({
-    mutationFn: (item: AgentResponse) => api.createSavedQuery({
-      title: item.question.slice(0, 80),
-      question: item.question,
-      sql_text: item.sql,
-      connection_id: activeConnectionId,
-    }),
-    onSuccess: () => { setSaveNotice('Saved to your Saved Queries library.'); void queryClient.invalidateQueries({ queryKey: ['saved-queries'] }) },
-    onError: err => { setError(err instanceof ApiError ? err.message : 'Could not save query.') },
+    mutationFn: (item: AgentResponse) =>
+      api.createSavedQuery({
+        title: item.question.slice(0, 80),
+        question: item.question,
+        sql_text: item.status === 'completed' ? item.sql : null,
+        connection_id: activeConnectionId,
+      }),
+    onSuccess: () => {
+      setSaveNotice('Saved to your Saved Queries library.')
+      toast.success('Query saved to library')
+      void queryClient.invalidateQueries({ queryKey: ['saved-queries'] })
+    },
+    onError: err => {
+      const msg = err instanceof ApiError ? err.message : 'Could not save query.'
+      setError({ title: 'Save failed', message: msg })
+      toast.error(msg)
+    },
   })
+
+  const saveChartMutation = useMutation({
+    mutationFn: async (item: AgentResponse) => {
+      const saved = await api.createSavedQuery({
+        title: chartTitle.trim() || item.question.slice(0, 80),
+        question: item.question,
+        sql_text: item.status === 'completed' ? item.sql : null,
+        connection_id: activeConnectionId,
+      })
+      return api.createVisualization({
+        saved_query_id: saved.id,
+        title: chartTitle.trim() || item.question.slice(0, 80),
+        chart_type: chartType,
+      })
+    },
+    onSuccess: () => {
+      setChartDialogOpen(false)
+      setChartTitle('')
+      setSaveNotice('Visualization saved. Add it to any personal dashboard.')
+      toast.success('Visualization saved')
+      void queryClient.invalidateQueries({ queryKey: ['saved-queries'] })
+      void queryClient.invalidateQueries({ queryKey: ['visualizations'] })
+    },
+    onError: err => {
+      const msg = err instanceof ApiError ? err.message : 'Could not save visualization.'
+      toast.error(msg)
+    },
+  })
+
   const latest = history[0]
+
   function send(text = question) {
     const trimmed = text.trim()
     if (!trimmed || mutation.isPending) return
@@ -71,35 +349,344 @@ export function Workspace() {
     abortRef.current = controller
     setLastQuestion(trimmed)
     setQuestion('')
-    setError('')
+    setError(null)
+    setCancelledNote(false)
     mutation.mutate({ text: trimmed, signal: controller.signal })
   }
-  function submit(event: FormEvent) { event.preventDefault(); send() }
 
-  return <div>
-    <div className="flex flex-wrap items-start justify-between gap-5"><div><div className="eyebrow mb-3 flex items-center gap-2"><Sparkles size={12} /> AI ANALYTICS</div><h1 className="page-title">Ask your data anything.</h1><p className="page-subtitle">From question to validated SQL to a clear answer, with guardrails at every step.</p></div><Badge className="mt-2 border-primary/30 bg-primary/10 text-primary"><ShieldCheck size={12} /> Guardrailed execution</Badge></div>
-    <div className="mt-8 grid gap-6 xl:grid-cols-[minmax(0,1.65fr)_minmax(300px,.85fr)]">
-      <div className="min-w-0 space-y-5">
-        <section className="panel overflow-hidden"><div className="flex items-center gap-3 border-b border-border px-6 py-4"><div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/10 text-primary"><WandSparkles size={16} /></div><div><h2 className="text-sm font-semibold">Analytics conversation</h2><p className="text-[11px] text-muted-foreground">Answers reflect approved datasets only</p></div><span className="ml-auto text-[11px] text-muted-foreground">This session</span></div>
-          <div className="min-h-[260px] max-h-[680px] space-y-6 overflow-y-auto p-6 scrollbar-thin" aria-live="polite">
-            {!history.length && !mutation.isPending && <div className="flex min-h-[230px] flex-col items-center justify-center text-center"><div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-primary/20 bg-primary/10 text-primary"><Sparkles size={23} /></div><h3 className="text-lg font-semibold tracking-tight">Start with a question</h3><p className="mt-2 max-w-sm text-sm leading-6 text-muted-foreground">Ask about customers, sales, artists, tracks, or any approved part of your connected database.</p></div>}
-            {history.slice().reverse().map(item => <div key={item.request_id} className="space-y-4"><div className="ml-auto max-w-[88%] rounded-2xl rounded-tr-sm bg-secondary px-4 py-3 text-sm leading-6">{item.question}</div><div className="max-w-[96%] rounded-2xl rounded-tl-sm border border-border bg-background/40 px-5 py-4"><div className="mb-3 flex items-center gap-2"><div className="brand-mark !h-6 !w-6 !rounded-md"><Sparkles size={12} /></div><span className="text-xs font-semibold">DataPilot</span><StatusBadge response={item} /></div><p className="whitespace-pre-wrap text-sm leading-7">{item.answer}</p>{item.validation && !item.validation.allowed && <p className="mt-3 text-xs text-rose-300">SQL blocked by policy: {item.validation.violations.map(v => v.code).join(', ')}</p>}<div className="mt-3 flex items-center gap-3 text-[11px] text-muted-foreground"><span>{formatNumber(item.metrics.total_latency_ms)} ms</span><span>·</span><span>{item.agent.tool_call_count} tool calls</span>{item.metrics.fallback_count > 0 && <><span>·</span><span>{item.metrics.fallback_count} fallback{item.metrics.fallback_count === 1 ? '' : 's'}</span></>}</div></div></div>)}
-            {mutation.isPending && <div className="flex items-center gap-3 rounded-xl border border-border bg-background/40 p-4 text-sm text-muted-foreground"><div className="h-4 w-4 animate-spin rounded-full border-2 border-primary/30 border-t-primary" /><span>Waiting for the agent response{elapsedSeconds > 0 ? ` (${elapsedSeconds}s)` : '…'}</span></div>}
-          </div>
-          <div className="border-t border-border p-4"><form onSubmit={submit}><label htmlFor="analytics-question" className="sr-only">Ask an analytics question</label><div className="rounded-xl border border-border bg-background/45 p-3 focus-within:border-primary/60"><textarea id="analytics-question" value={question} onChange={event => setQuestion(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send() } }} placeholder="Ask a question about your data..." maxLength={2000} rows={3} className="w-full resize-none border-0 bg-transparent px-2 py-1 text-sm outline-none placeholder:text-muted-foreground" /><div className="flex items-center justify-between gap-2 pt-2"><span className="hidden sm:flex items-center gap-1 text-[11px] text-muted-foreground"><CornerDownLeft size={12} /> Enter to send · Shift+Enter for a new line</span>{mutation.isPending ? <Button size="sm" variant="outline" type="button" onClick={() => abortRef.current?.abort()}><Square size={12} /> Cancel</Button> : <Button size="sm" disabled={!question.trim()} type="submit"><Send size={13} /> Ask DataPilot</Button>}</div></div></form>{error && <div role="alert" className="mt-3 flex items-center justify-between rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"><span>{error}</span><button onClick={() => send(lastQuestion)} className="flex items-center gap-1 font-semibold"><RotateCcw size={12} /> Retry</button></div>}</div>
-        </section>
-        {latest?.result && <QueryResults response={latest} />}
-        {latest && latest.status === 'completed' && (
-          <div className="flex flex-wrap items-center gap-3">
-            <Button size="sm" variant="outline" disabled={saveQueryMutation.isPending} onClick={() => { setSaveNotice(''); saveQueryMutation.mutate(latest) }}>
-              <BookmarkPlus size={14} /> {saveQueryMutation.isPending ? 'Saving…' : 'Save query'}
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    send()
+  }
+
+  return (
+    <div className="space-y-4">
+      <PageHeader
+        title="AI Workspace"
+        description={`Querying ${activeDbName} with server-enforced SQL validation and read-only execution.`}
+        badge={<StatusBadge status="connected" label="Guardrailed" showIcon />}
+        actions={
+          <>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setMobileDetailsOpen(true)}
+              className="xl:hidden"
+            >
+              <PanelRightOpen className="h-3.5 w-3.5" aria-hidden="true" />
+              Details
             </Button>
-            {saveNotice && <span role="status" className="text-xs text-emerald-300">{saveNotice}</span>}
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setPanelOpen(open => !open)}
+              className="hidden xl:inline-flex"
+            >
+              {panelOpen ? (
+                <>
+                  <PanelRightClose className="h-3.5 w-3.5" aria-hidden="true" />
+                  Hide details
+                </>
+              ) : (
+                <>
+                  <PanelRightOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                  Execution details
+                </>
+              )}
+            </Button>
+          </>
+        }
+      />
+
+      <div
+        className={cn(
+          'grid items-start gap-5',
+          panelOpen ? 'xl:grid-cols-[minmax(0,1fr)_360px]' : 'grid-cols-1',
+        )}
+      >
+        {/* Main Conversation & Results Column */}
+        <div className="flex min-w-0 flex-col gap-4">
+          <div aria-live="polite" className="space-y-4">
+            {!history.length && !mutation.isPending && (
+              <div className="rounded-lg border border-border bg-card p-6">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-semibold text-foreground">Start an analysis</h2>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      Ask a natural-language question about approved tables in <span className="font-medium text-foreground">{activeDbName}</span>.
+                    </p>
+                  </div>
+                  <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface-2 px-2 py-1 font-mono text-[11px] text-muted-foreground">
+                    <Database className="h-3 w-3 text-primary" aria-hidden="true" />
+                    {activeDbName}
+                  </span>
+                </div>
+
+                <div className="mt-5 grid gap-2 sm:grid-cols-2">
+                  {suggestedPrompts.map(text => (
+                    <button
+                      key={text}
+                      type="button"
+                      onClick={() => setQuestion(text)}
+                      className="group flex items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2.5 text-left text-xs text-foreground transition-colors hover:border-border-strong hover:bg-surface-2/60"
+                    >
+                      <span className="leading-snug">{text}</span>
+                      <ArrowRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-primary" aria-hidden="true" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {history
+              .slice()
+              .reverse()
+              .map(item => (
+                <article key={item.request_id} className="space-y-3 border-b border-border pb-4 last:border-b-0">
+                  {/* User question */}
+                  <div className="flex justify-end">
+                    <div className="max-w-[90%] rounded-lg border border-border bg-surface-2 px-3.5 py-2 text-sm text-foreground">
+                      {item.question}
+                    </div>
+                  </div>
+
+                  {/* Assistant response */}
+                  <div className="space-y-2.5 rounded-lg border border-border bg-card px-4 py-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Sparkles className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
+                        <span className="text-xs font-semibold text-foreground">DataPilot</span>
+                        <StatusBadge status={item.status} />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-muted-foreground tabular-nums">
+                        <span>{formatNumber(item.metrics.total_latency_ms)} ms</span>
+                        <span>·</span>
+                        <span>{item.agent.tool_call_count} tools</span>
+                        {item.metrics.fallback_count > 0 && (
+                          <>
+                            <span>·</span>
+                            <span className="text-warning">
+                              {item.metrics.fallback_count} fallback{item.metrics.fallback_count === 1 ? '' : 's'}
+                            </span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    <p className="whitespace-pre-wrap text-sm leading-relaxed text-foreground">{item.answer}</p>
+
+                    {item.validation && !item.validation.allowed && (
+                      <p role="alert" className="rounded-md border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                        SQL blocked by policy: {item.validation.violations.map(v => v.code).join(', ')}
+                      </p>
+                    )}
+                  </div>
+                </article>
+              ))}
+
+            {mutation.isPending && (
+              <div className="flex items-center gap-3 rounded-lg border border-border bg-card px-4 py-3.5 text-xs text-muted-foreground">
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" aria-hidden="true" />
+                <span className="tabular-nums">
+                  Waiting for the agent response{elapsedSeconds > 0 ? ` (${elapsedSeconds}s)` : '…'}
+                </span>
+              </div>
+            )}
+
+            {cancelledNote && (
+              <div role="status" className="rounded-md border border-border bg-surface-2 px-3.5 py-2 text-xs text-muted-foreground">
+                Request cancelled. No new query was executed after cancellation.
+              </div>
+            )}
+
+            {error && (
+              <ErrorBanner
+                title={error.title}
+                message={error.message}
+                onRetry={lastQuestion ? () => send(lastQuestion) : undefined}
+              />
+            )}
           </div>
+
+          {latest?.result && (
+            <div className="space-y-2">
+              {error && (
+                <p className="text-[11px] font-medium text-muted-foreground">
+                  Showing results from the previous completed query:
+                </p>
+              )}
+              <QueryResults response={latest} />
+            </div>
+          )}
+
+          {latest && latest.status === 'completed' && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={saveQueryMutation.isPending}
+                onClick={() => {
+                  setSaveNotice('')
+                  saveQueryMutation.mutate(latest)
+                }}
+              >
+                <BookmarkPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                {saveQueryMutation.isPending ? 'Saving…' : 'Save query'}
+              </Button>
+              {latest.sql && latest.result && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setChartTitle(latest.question.slice(0, 80))
+                    setChartType('bar')
+                    setChartDialogOpen(true)
+                  }}
+                >
+                  <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
+                  Save visualization
+                </Button>
+              )}
+              <Button size="sm" variant="ghost" asChild>
+                <Link href="/app/inspector">
+                  Inspect trace
+                  <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </Link>
+              </Button>
+              {saveNotice && (
+                <span role="status" className="text-xs text-success">
+                  {saveNotice}
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* Query Composer (normal flow — never overlaps result rows on mobile or short viewports) */}
+          <div className="rounded-xl border border-border bg-card shadow-[var(--shadow)] focus-within:border-ring">
+            <form onSubmit={submit} className="p-3">
+              <label htmlFor="analytics-question" className="sr-only">
+                Ask an analytics question
+              </label>
+              <textarea
+                id="analytics-question"
+                value={question}
+                onChange={event => setQuestion(event.target.value)}
+                onKeyDown={event => {
+                  if (event.key === 'Enter' && !event.shiftKey) {
+                    event.preventDefault()
+                    send()
+                  }
+                }}
+                placeholder={`Ask a question about ${activeDbName}…`}
+                maxLength={2000}
+                rows={2}
+                className="w-full resize-none border-0 bg-transparent px-1 py-1 text-sm text-foreground outline-none placeholder:text-muted-foreground"
+              />
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5">
+                <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
+                  <span className="inline-flex items-center gap-1.5 font-mono">
+                    <Database className="h-3 w-3 text-primary" aria-hidden="true" />
+                    {activeDbName}
+                  </span>
+                  <span className="hidden items-center gap-1 sm:inline-flex">
+                    <CornerDownLeft className="h-3 w-3" aria-hidden="true" />
+                    Enter to send · Shift+Enter newline
+                  </span>
+                </div>
+                {mutation.isPending ? (
+                  <Button size="sm" variant="outline" type="button" onClick={() => abortRef.current?.abort()}>
+                    <Square className="h-3 w-3" aria-hidden="true" />
+                    Cancel
+                  </Button>
+                ) : (
+                  <Button size="sm" disabled={!question.trim()} type="submit">
+                    <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                    Ask DataPilot
+                  </Button>
+                )}
+              </div>
+            </form>
+          </div>
+        </div>
+
+        {/* Desktop Collapsible Execution Details Rail */}
+        {panelOpen && (
+          <aside
+            aria-label="Execution details"
+            className="hidden space-y-3 rounded-lg border border-border bg-card p-4 xl:sticky xl:top-[calc(var(--topbar-height)+20px)] xl:block"
+          >
+            <div className="flex items-center justify-between border-b border-border pb-2.5">
+              <h2 className="text-xs font-semibold text-foreground">Execution details</h2>
+              <span className="text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+                This session
+              </span>
+            </div>
+            <ExecutionDetailsContent latest={latest} dialect={activeDialect} />
+          </aside>
         )}
       </div>
-      <div className="min-w-0 space-y-5"><section className="panel p-5"><div className="flex items-center gap-2"><Command size={15} className="text-primary" /><h2 className="text-sm font-semibold">Suggested questions</h2></div><p className="mt-1 text-xs text-muted-foreground">A quick starting point for exploration</p><div className="mt-5 space-y-2">{suggestions.map(text => <button key={text} onClick={() => setQuestion(text)} className="group flex w-full items-center justify-between gap-3 rounded-lg border border-border p-3 text-left text-xs leading-5 transition-colors hover:border-primary/40 hover:bg-secondary"><span>{text}</span><ArrowRight size={13} className="flex-none text-muted-foreground group-hover:text-primary" /></button>)}</div></section>
-        <section className="panel p-5"><div className="flex items-center gap-2"><Clock3 size={15} className="text-primary" /><h2 className="text-sm font-semibold">Execution details</h2></div>{latest ? <div className="mt-5 space-y-5"><div className="grid grid-cols-2 gap-3"><div className="panel-soft p-3"><div className="tiny-label">Latency</div><div className="mt-2 text-lg font-semibold">{formatNumber(latest.metrics.total_latency_ms)} <span className="text-xs font-normal text-muted-foreground">ms</span></div></div><div className="panel-soft p-3"><div className="tiny-label">Provider</div><div className="mt-2 truncate text-sm font-semibold">{latest.metrics.provider_attempts.at(-1)?.provider || 'Not used'}</div></div></div><div className="space-y-2 text-xs"><div className="flex justify-between"><span className="text-muted-foreground">Model</span><span className="max-w-40 truncate">{latest.metrics.model_identifier || 'Unavailable'}</span></div><div className="flex justify-between"><span className="text-muted-foreground">Tokens in / out</span><span>{latest.metrics.input_tokens ?? '—'} / {latest.metrics.output_tokens ?? '—'}</span></div><div className="flex justify-between"><span className="text-muted-foreground">Estimated cost</span><span>{latest.metrics.estimated_cost_usd == null ? 'Unavailable' : `$${latest.metrics.estimated_cost_usd}`}</span></div><div className="flex justify-between"><span className="text-muted-foreground">SQL validation</span><span className={latest.validation?.allowed ? 'text-emerald-300' : 'text-muted-foreground'}>{latest.validation?.allowed ? 'Approved' : latest.validation ? 'Rejected' : 'Not run'}</span></div><div className="flex justify-between"><span className="text-muted-foreground">Repair attempts</span><span>{latest.agent.retry_count}</span></div></div>{latest.sql && <SqlBlock sql={latest.sql} />}{latest.metrics.provider_attempts.length > 1 && <div><div className="tiny-label mb-2">Provider route</div><div className="space-y-1">{latest.metrics.provider_attempts.map((attempt, index) => <div key={index} className="flex justify-between text-xs"><span>{attempt.provider} · {attempt.task}</span><span className={attempt.status === 'failed' ? 'text-rose-300' : 'text-emerald-300'}>{attempt.status}{attempt.reason ? ` · ${attempt.reason}` : ''}</span></div>)}</div></div>}</div> : <div className="mt-8 rounded-xl border border-dashed border-border px-5 py-8 text-center text-xs leading-6 text-muted-foreground">Run a query to inspect its validation, model routing, and performance.</div>}</section></div>
+
+      {/* Mobile / Tablet Execution Details Sheet */}
+      <Sheet open={mobileDetailsOpen} onOpenChange={setMobileDetailsOpen}>
+        <SheetContent side="right" className="w-[360px] overflow-y-auto scrollbar-thin">
+          <SheetHeader>
+            <SheetTitle>Execution details</SheetTitle>
+          </SheetHeader>
+          <div className="mt-2">
+            <ExecutionDetailsContent latest={latest} dialect={activeDialect} />
+          </div>
+        </SheetContent>
+      </Sheet>
+
+      {/* Save Visualization Dialog */}
+      <Dialog open={chartDialogOpen} onOpenChange={setChartDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Save visualization</DialogTitle>
+            <DialogDescription>
+              Saves this query and visualization configuration so you can add it to any personal dashboard.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-1">
+            <div className="space-y-1.5">
+              <Label htmlFor="viz-title">Title</Label>
+              <Input
+                id="viz-title"
+                value={chartTitle}
+                maxLength={120}
+                onChange={event => setChartTitle(event.target.value)}
+                placeholder="Revenue by country"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="viz-type">Chart type</Label>
+              <Select value={chartType} onValueChange={value => setChartType(value as SavedChartType)}>
+                <SelectTrigger id="viz-type">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {CHART_TYPES.map(type => (
+                    <SelectItem key={type} value={type} className="capitalize">
+                      {type}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setChartDialogOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              disabled={!latest || !chartTitle.trim() || saveChartMutation.isPending}
+              onClick={() => latest && saveChartMutation.mutate(latest)}
+            >
+              {saveChartMutation.isPending ? 'Saving…' : 'Save visualization'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
-  </div>
+  )
 }
