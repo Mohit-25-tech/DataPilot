@@ -38,14 +38,29 @@ class AgentToolError(Exception):
 class AgentMCPClient:
     """Start a fixed local server and validate every discovered tool call."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        connection_id: str | None = None,
+        owner_id: str | None = None,
+    ) -> None:
         self._client: Client | None = None
         self._schemas: dict[str, dict[str, Any]] = {}
         self.discovered_names: tuple[str, ...] = ()
+        self._connection_id = connection_id
+        self._owner_id = owner_id
 
     async def __aenter__(self) -> "AgentMCPClient":
         environment = os.environ.copy()
         inject_environment(environment)
+        # Pass only opaque identifiers — never raw database passwords or DSNs.
+        if self._connection_id and self._connection_id != "demo":
+            environment["DATAPILOT_CONNECTION_ID"] = self._connection_id
+            if self._owner_id:
+                environment["DATAPILOT_OWNER_ID"] = self._owner_id
+        else:
+            environment.pop("DATAPILOT_CONNECTION_ID", None)
+            environment.pop("DATAPILOT_OWNER_ID", None)
         params = StdioServerParameters(
             command=sys.executable,
             args=["-m", "app.mcp_server"],

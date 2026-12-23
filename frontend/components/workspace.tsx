@@ -4,7 +4,7 @@ import { useRef, useState, type FormEvent } from 'react'
 import { ArrowRight, CheckCircle2, Clock3, Command, CornerDownLeft, RotateCcw, Send, ShieldCheck, Sparkles, Square, WandSparkles } from 'lucide-react'
 import { useMutation } from '@tanstack/react-query'
 import { api, ApiError } from '@/lib/api'
-import { useHistory } from '@/components/providers'
+import { useHistory, useActiveConnection } from '@/components/providers'
 import { QueryResults, SqlBlock } from '@/components/query-results'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -25,11 +25,18 @@ function StatusBadge({ response }: { response: AgentResponse }) {
 
 export function Workspace() {
   const { history, add } = useHistory()
+  const { activeConnectionId } = useActiveConnection()
   const [question, setQuestion] = useState('')
   const [error, setError] = useState('')
   const [lastQuestion, setLastQuestion] = useState('')
   const abortRef = useRef<AbortController | null>(null)
-  const mutation = useMutation({ mutationFn: ({ text, signal }: { text: string; signal: AbortSignal }) => api.ask(text, signal), onSuccess: response => { add(response); setError('') }, onError: err => { if (err instanceof DOMException && err.name === 'AbortError') return; setError(err instanceof ApiError ? err.message : 'The request could not be completed.') } })
+  const mutation = useMutation({
+    mutationFn: ({ text, signal }: { text: string; signal: AbortSignal }) => (
+      activeConnectionId === 'demo' ? api.ask(text, signal) : api.ask(text, signal, activeConnectionId)
+    ),
+    onSuccess: response => { add(response); setError('') },
+    onError: err => { if (err instanceof DOMException && err.name === 'AbortError') return; setError(err instanceof ApiError ? err.message : 'The request could not be completed.') },
+  })
   const latest = history[0]
   function send(text = question) {
     const trimmed = text.trim()

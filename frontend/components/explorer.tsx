@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowRight, Columns3, Database, KeyRound, Search, Workflow } from 'lucide-react'
 import { api } from '@/lib/api'
+import { useActiveConnection } from '@/components/providers'
 import type { SchemaResponse } from '@/lib/types'
 import { Badge } from '@/components/ui/badge'
 
@@ -15,7 +16,8 @@ function RelationshipMap({ schema, selected, onSelect }: { schema: SchemaRespons
 }
 
 export function Explorer() {
-  const schema = useQuery({ queryKey: ['schema'], queryFn: ({ signal }) => api.schema(signal) })
+  const { activeConnectionId } = useActiveConnection()
+  const schema = useQuery({ queryKey: ['schema', activeConnectionId], queryFn: ({ signal }) => api.schema(signal, activeConnectionId) })
   const [search, setSearch] = useState('')
   const [selected, setSelected] = useState('')
   const tables = useMemo(() => schema.data?.tables.filter(table => table.name.toLowerCase().includes(search.toLowerCase()) || table.columns.some(column => column.name.toLowerCase().includes(search.toLowerCase()))) || [], [schema.data, search])

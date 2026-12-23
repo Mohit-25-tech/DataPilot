@@ -7,6 +7,7 @@ from time import perf_counter
 
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.analytics_context import AnalyticsContext
 from app.core.config import settings
 from app.database import DatabaseConfigurationError, get_engine
 from app.database_schemas import SchemaResponse
@@ -14,7 +15,7 @@ from app.query_execution import GuardrailRejected, QueryExecutionService
 from app.query_schemas import QueryGenerationRequest
 from app.schema_service import SchemaService
 from app.security_schemas import AnalyticsResponse, ValidationResult
-from app.sql_policy import policy_for_schema
+from app.sql_policy import SqlPolicy, policy_for_schema
 from app.sql_validator import SqlValidator
 from app.text_to_sql_service import TextToSqlService, get_text_to_sql_service
 
@@ -26,16 +27,22 @@ class SchemaUnavailable(Exception):
 
 
 async def validate_sql_with_loader(
-    sql: str, schema_loader: Callable[[], SchemaResponse]
+    sql: str,
+    schema_loader: Callable[[], SchemaResponse],
+    policy_factory: Callable[[SchemaResponse], SqlPolicy] = policy_for_schema,
 ) -> ValidationResult:
     try:
         schema = await asyncio.to_thread(schema_loader)
     except (DatabaseConfigurationError, SQLAlchemyError, OSError, ImportError) as exc:
         raise SchemaUnavailable("Database schema is unavailable") from exc
-    return SqlValidator(schema, policy_for_schema(schema)).validate(sql)
+    return SqlValidator(schema, policy_factory(schema)).validate(sql)
 
 
-async def validate_sql(sql: str) -> ValidationResult:
+async def validate_sql(
+    sql: str, context: AnalyticsContext | None = None
+) -> ValidationResult:
+    if context is not None and not context.is_demo:
+        return await validate_sql_with_loader(sql, context.load_schema, context.policy)
     return await validate_sql_with_loader(
         sql, lambda: SchemaService(get_engine()).schema()
     )
@@ -124,7 +131,21 @@ class AnalyticsService:
         return response
 
 
-def get_analytics_service() -> AnalyticsService:
+def get_analytics_service(
+    context: AnalyticsContext | None = None,
+) -> AnalyticsService:
+    if context is not None and not context.is_demo:
+        return AnalyticsService(
+            generator=get_text_to_sql_service(context),
+            executor=QueryExecutionService(
+                database_url=None,
+                schema_loader=context.load_schema,
+                policy_factory=context.policy,
+                engine_factory=context.engine_factory,
+            ),
+            schema_loader=context.load_schema,
+        )
+
     def loader() -> SchemaResponse:
         return SchemaService(get_engine()).schema()
 

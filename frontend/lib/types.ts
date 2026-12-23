@@ -19,6 +19,63 @@ export interface AgentResponse {
 }
 export interface DatabaseHealth { status: string; database_type: string | null; available: boolean }
 export interface AccountProfile { id: string; email: string; display_name: string | null; theme: 'dark' | 'light' }
+export type TlsMode = 'require' | 'verify-ca' | 'verify-full'
+export interface ConnectionSummary {
+  id: string
+  name: string
+  db_type: 'sqlite' | 'postgresql'
+  host: string | null
+  port: number | null
+  database_name: string
+  username: string | null
+  tls_mode: TlsMode | null
+  allowed_schemas: string[]
+  allowed_tables: string[]
+  credential_version: number
+  last_status: 'untested' | 'connected' | 'failed'
+  last_tested_at: string | null
+  is_demo: boolean
+  created_at?: string | null
+  updated_at?: string | null
+}
+export interface ConnectionCreateInput {
+  name: string
+  db_type: 'postgresql'
+  host: string
+  port: number
+  database_name: string
+  username: string
+  password: string
+  tls_mode: TlsMode
+  allowed_schemas: string[]
+  allowed_tables: string[]
+}
+export interface ConnectionUpdateInput {
+  name?: string
+  host?: string
+  port?: number
+  database_name?: string
+  username?: string
+  password?: string
+  tls_mode?: TlsMode
+  allowed_schemas?: string[]
+  allowed_tables?: string[]
+}
+export interface ConnectionTestInput {
+  db_type: 'postgresql'
+  host: string
+  port: number
+  database_name: string
+  username: string
+  password: string
+  tls_mode: TlsMode
+}
+export interface ConnectionTestResponse {
+  ok: boolean
+  status: 'connected' | 'failed'
+  latency_ms: number | null
+  message: string
+}
 export interface DatabaseInfo { database_type: string; database_name: string; connection_status: string; table_count: number }
 export interface ColumnInfo { name: string; data_type: string; nullable: boolean; is_primary_key: boolean; default: string | null; foreign_key: string | null }
 export interface ForeignKeyInfo { source_table: string; source_column: string; referenced_table: string; referenced_column: string }

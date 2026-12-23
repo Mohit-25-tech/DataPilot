@@ -57,6 +57,12 @@ SQL_EXECUTION = Histogram(
     "datapilot_sql_execution_seconds", "SQL execution duration", ["status"]
 )
 SQL_TIMEOUTS = Counter("datapilot_sql_timeouts_total", "SQL query timeouts")
+CONNECTION_TESTS = Counter(
+    "datapilot_connection_tests_total", "Connection tests", ["outcome"]
+)
+CONNECTION_TEST_LATENCY = Histogram(
+    "datapilot_connection_test_seconds", "Connection test duration"
+)
 AGENT_RESULTS = Counter(
     "datapilot_agent_results_total", "Agent terminal outcomes", ["status"]
 )
@@ -268,12 +274,20 @@ def record_sql_rejection(code: str) -> None:
             "FORBIDDEN_FUNCTION",
             "UNKNOWN_TABLE",
             "RESTRICTED_TABLE",
+            "RESTRICTED_SCHEMA",
             "UNKNOWN_COLUMN",
             "RESTRICTED_COLUMN",
             "AMBIGUOUS_COLUMN",
             "UNSUPPORTED_SYNTAX",
         }
         SQL_REJECTIONS.labels(code if code in permitted else "other").inc()
+
+
+def record_connection_test(outcome: str, duration: float) -> None:
+    if settings.observability_enabled:
+        safe = outcome if outcome in {"connected", "failed", "blocked"} else "failed"
+        CONNECTION_TESTS.labels(safe).inc()
+        CONNECTION_TEST_LATENCY.observe(duration)
 
 
 def record_execution(status: str, duration: float) -> None:

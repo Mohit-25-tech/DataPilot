@@ -10,6 +10,7 @@ from app.query_schemas import TokenUsage
 
 class SqlValidationRequest(BaseModel):
     sql: str = Field(min_length=1, max_length=settings.sql_max_length)
+    connection_id: str | None = Field(default=None, max_length=64)
 
     @field_validator("sql")
     @classmethod

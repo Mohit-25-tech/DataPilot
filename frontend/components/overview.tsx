@@ -4,15 +4,16 @@ import Link from 'next/link'
 import { useQuery } from '@tanstack/react-query'
 import { Activity, ArrowRight, ArrowUpRight, Clock3, Database, Layers3, ShieldCheck, Sparkles, TrendingUp } from 'lucide-react'
 import { api } from '@/lib/api'
-import { useHistory } from '@/components/providers'
+import { useHistory, useActiveConnection } from '@/components/providers'
 import { suggestions } from '@/components/workspace'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { formatNumber } from '@/lib/utils'
 
 export function Overview() {
-  const database = useQuery({ queryKey: ['database-health'], queryFn: ({ signal }) => api.databaseHealth(signal) })
-  const tables = useQuery({ queryKey: ['tables'], queryFn: ({ signal }) => api.tables(signal) })
+  const { activeConnectionId } = useActiveConnection()
+  const database = useQuery({ queryKey: ['database-health', activeConnectionId], queryFn: ({ signal }) => api.databaseHealth(signal, activeConnectionId) })
+  const tables = useQuery({ queryKey: ['tables', activeConnectionId], queryFn: ({ signal }) => api.tables(signal, activeConnectionId) })
   const metrics = useQuery({ queryKey: ['metrics'], queryFn: ({ signal }) => api.metrics(signal) })
   const { history } = useHistory()
   const connected = database.data?.available === true

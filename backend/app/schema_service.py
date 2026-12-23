@@ -18,8 +18,11 @@ from app.database_schemas import (
 
 
 class SchemaService:
-    def __init__(self, engine: Engine) -> None:
+    def __init__(
+        self, engine: Engine, *, allowed_schemas: tuple[str, ...] | None = None
+    ) -> None:
         self.engine = engine
+        self.allowed_schemas = allowed_schemas
 
     def _database_name(self) -> str:
         name = self.engine.url.database
@@ -38,19 +41,35 @@ class SchemaService:
         )
 
     def _table(
-        self, connection: Connection, inspector: Inspector, table_name: str
+        self,
+        connection: Connection,
+        inspector: Inspector,
+        table_name: str,
+        *,
+        schema_name: str | None = None,
+        display_name: str | None = None,
     ) -> TableInfo:
-        primary_key = inspector.get_pk_constraint(table_name).get(
+        public_name = display_name or table_name
+        primary_key = inspector.get_pk_constraint(table_name, schema=schema_name).get(
             "constrained_columns", []
         )
         foreign_keys = [
             ForeignKeyInfo(
-                source_table=table_name,
+                source_table=public_name,
                 source_column=source_column,
-                referenced_table=foreign_key["referred_table"],
+                referenced_table=(
+                    f"{foreign_key['referred_schema']}.{foreign_key['referred_table']}"
+                    if schema_name
+                    and self.allowed_schemas
+                    and len(self.allowed_schemas) > 1
+                    and foreign_key.get("referred_schema")
+                    else foreign_key["referred_table"]
+                ),
                 referenced_column=referenced_column,
             )
-            for foreign_key in inspector.get_foreign_keys(table_name)
+            for foreign_key in inspector.get_foreign_keys(
+                table_name, schema=schema_name
+            )
             for source_column, referenced_column in zip(
                 foreign_key["constrained_columns"], foreign_key["referred_columns"]
             )
@@ -72,7 +91,7 @@ class SchemaService:
                 ),
                 foreign_key=references.get(column["name"]),
             )
-            for column in inspector.get_columns(table_name)
+            for column in inspector.get_columns(table_name, schema=schema_name)
         ]
         # SQLite optimizes COUNT(*) on ordinary tables. Other databases may not.
         row_count = (
@@ -81,7 +100,7 @@ class SchemaService:
             else None
         )
         return TableInfo(
-            name=table_name,
+            name=public_name,
             column_count=len(columns),
             row_count=row_count,
             primary_key=primary_key,
@@ -89,13 +108,43 @@ class SchemaService:
             columns=columns,
         )
 
+    def _schema_targets(
+        self, inspector: Inspector
+    ) -> list[tuple[str | None, str, str]]:
+        if self.engine.dialect.name != "postgresql" or not self.allowed_schemas:
+            return [(None, name, name) for name in sorted(inspector.get_table_names())]
+        from app.sql_policy import SYSTEM_SCHEMAS
+
+        available = {item.casefold(): item for item in inspector.get_schema_names()}
+        targets: list[tuple[str | None, str, str]] = []
+        qualify_names = len(self.allowed_schemas) > 1
+        for requested in self.allowed_schemas:
+            if requested.casefold() in SYSTEM_SCHEMAS:
+                continue
+            actual_schema = available.get(requested.casefold())
+            if not actual_schema:
+                continue
+            for tbl in sorted(inspector.get_table_names(schema=actual_schema)):
+                display = f"{actual_schema}.{tbl}" if qualify_names else tbl
+                targets.append((actual_schema, tbl, display))
+        return targets
+
     def schema(self) -> SchemaResponse:
         with self.engine.connect() as connection:
             inspector = inspect(connection)
-            names = sorted(inspector.get_table_names())
-            tables = [self._table(connection, inspector, name) for name in names]
+            targets = self._schema_targets(inspector)
+            tables = [
+                self._table(
+                    connection,
+                    inspector,
+                    tbl_name,
+                    schema_name=schema_name,
+                    display_name=display_name,
+                )
+                for schema_name, tbl_name, display_name in targets
+            ]
             return SchemaResponse(
-                database=self._metadata(len(names)),
+                database=self._metadata(len(tables)),
                 tables=tables,
                 relationships=[key for item in tables for key in item.foreign_keys],
             )
@@ -117,6 +166,13 @@ class SchemaService:
     def table(self, name: str) -> TableInfo | None:
         with self.engine.connect() as connection:
             inspector = inspect(connection)
-            if name not in inspector.get_table_names():
-                return None
-            return self._table(connection, inspector, name)
+            for schema_name, tbl_name, display_name in self._schema_targets(inspector):
+                if display_name.casefold() == name.casefold():
+                    return self._table(
+                        connection,
+                        inspector,
+                        tbl_name,
+                        schema_name=schema_name,
+                        display_name=display_name,
+                    )
+            return None

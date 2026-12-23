@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.analytics_context import AnalyticsContext
 from app.database import DatabaseConfigurationError, get_engine
 from app.database_schemas import SchemaResponse
 from app.llm import GenerationFailure, LLMProvider
@@ -95,7 +96,15 @@ class TextToSqlService:
         return response
 
 
-def get_text_to_sql_service() -> TextToSqlService:
+def get_text_to_sql_service(
+    context: AnalyticsContext | None = None,
+) -> TextToSqlService:
+    if context is not None and not context.is_demo:
+        return TextToSqlService(
+            schema_loader=context.load_schema,
+            provider=LLMRouter("sql"),
+            policy_factory=context.policy,
+        )
     return TextToSqlService(
         schema_loader=lambda: SchemaService(get_engine()).schema(),
         provider=LLMRouter("sql"),

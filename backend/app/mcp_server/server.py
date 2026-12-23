@@ -2,10 +2,11 @@
 
 import asyncio
 import logging
+import os
 from collections.abc import Awaitable, Callable
 from time import perf_counter
 from typing import TypeVar
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -13,7 +14,15 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.analytics_context import (
+    AnalyticsContext,
+    ConnectionNotFoundError,
+    resolve_analytics_context,
+)
 from app.analytics_service import SchemaUnavailable, get_analytics_service, validate_sql
+from app.app_database import ApplicationDatabaseUnavailable
+from app.connection_crypto import DecryptionError, EncryptionConfigurationError
+from app.connection_security import ConnectionSecurityError
 from app.core.config import settings
 from app.database import DatabaseConfigurationError, get_engine
 from app.database_schemas import (
@@ -57,7 +66,25 @@ class ToolFailure(Exception):
         super().__init__(code)
 
 
+def _active_context() -> AnalyticsContext | None:
+    connection_id = os.environ.get("DATAPILOT_CONNECTION_ID")
+    if not connection_id or connection_id == "demo":
+        return None
+    owner_raw = os.environ.get("DATAPILOT_OWNER_ID")
+    if not owner_raw:
+        raise ToolFailure("CONNECTION_NOT_AVAILABLE")
+    try:
+        owner_id = UUID(owner_raw)
+    except ValueError as exc:
+        raise ToolFailure("CONNECTION_NOT_AVAILABLE") from exc
+    return resolve_analytics_context(owner_id, connection_id)
+
+
 def _filtered_schema() -> SchemaResponse:
+    context = _active_context()
+    if context is not None:
+        schema = context.load_schema()
+        return filter_schema(schema, context.policy(schema))
     schema = SchemaService(get_engine()).schema()
     return filter_schema(schema, policy_for_schema(schema))
 
@@ -88,6 +115,11 @@ def _failure_code(exc: Exception) -> str:
     if isinstance(
         exc,
         (
+            ConnectionNotFoundError,
+            ConnectionSecurityError,
+            DecryptionError,
+            EncryptionConfigurationError,
+            ApplicationDatabaseUnavailable,
             SchemaUnavailable,
             DatabaseConfigurationError,
             SQLAlchemyError,
@@ -215,7 +247,13 @@ async def generate_sql(question: str) -> GeneratedSQLResult:
 
     async def operation() -> GeneratedSQLResult:
         request = QueryGenerationRequest(question=question)
-        generated = await get_text_to_sql_service().generate(request)
+        context = _active_context()
+        service = (
+            get_text_to_sql_service(context)
+            if context is not None
+            else get_text_to_sql_service()
+        )
+        generated = await service.generate(request)
         if generated.sql and len(generated.sql) > settings.sql_max_length:
             raise ToolFailure("OUTPUT_LIMIT_EXCEEDED")
         return GeneratedSQLResult.model_validate(generated.model_dump())
@@ -229,21 +267,35 @@ async def validate_sql_tool(sql: str) -> ValidationResult:
 
     async def operation() -> ValidationResult:
         request = SqlValidationRequest(sql=sql)
-        return await validate_sql(request.sql)
+        context = _active_context()
+        return await (
+            validate_sql(request.sql, context)
+            if context is not None
+            else validate_sql(request.sql)
+        )
 
     return await _invoke("validate_sql", operation)
 
 
 @mcp.tool(annotations=_LOCAL_READ)
 async def execute_safe_query(sql: str) -> SafeQueryResult:
-    """Validate supplied SQL, then run approved SELECT on read-only SQLite."""
+    """Validate SQL, then run approved SELECT on read-only SQLite or PostgreSQL."""
 
     async def operation() -> SafeQueryResult:
         request = SqlValidationRequest(sql=sql)
         request_id = str(uuid4())
-        executor = QueryExecutionService(
-            settings.database_url, lambda: SchemaService(get_engine()).schema()
-        )
+        context = _active_context()
+        if context is not None:
+            executor = QueryExecutionService(
+                database_url=None,
+                schema_loader=context.load_schema,
+                policy_factory=context.policy,
+                engine_factory=context.engine_factory,
+            )
+        else:
+            executor = QueryExecutionService(
+                settings.database_url, lambda: SchemaService(get_engine()).schema()
+            )
         validation, rows, execution_ms = await asyncio.to_thread(
             executor.execute, request.sql, request_id=request_id
         )
@@ -263,6 +315,12 @@ async def ask_database(question: str) -> AnalyticsResponse:
 
     async def operation() -> AnalyticsResponse:
         request = QueryGenerationRequest(question=question)
-        return await get_analytics_service().ask(request)
+        context = _active_context()
+        service = (
+            get_analytics_service(context)
+            if context is not None
+            else get_analytics_service()
+        )
+        return await service.ask(request)
 
     return await _invoke("ask_database", operation)
