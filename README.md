@@ -56,6 +56,8 @@ In a second PowerShell window, run the checks from `backend`:
 
 Phase 10 adds a public landing page, Supabase email/password authentication, and a separate application PostgreSQL database. The existing analytics dashboard is protected at `/app`; Chinook SQLite remains the analytics source. Start the backend first; the frontend uses a same-origin server proxy. The app listens on port 3001 so it can run beside the Phase 7 Grafana example on port 3000. See [Phase 10 setup and migration commands](docs/auth-application-architecture.md).
 
+Phase 11 adds user-owned, read-only PostgreSQL analytics connections alongside Chinook Demo, with AES-256-GCM credential encryption, SSRF protections, bounded pools, PostgreSQL SQLGlot guardrails, isolated schema caching, and a `/app/connections` UI plus active database selector. See [Phase 11 dynamic database connections](docs/dynamic-connections-architecture.md).
+
 ```powershell
 cd frontend
 npm ci
