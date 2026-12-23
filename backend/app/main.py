@@ -138,7 +138,9 @@ def prometheus_metrics(request: Request) -> Response:
 
 @app.middleware("http")
 async def limit_query_request_size(request: Request, call_next):
-    if request.url.path.startswith(("/api/v1/query/", "/api/v1/agent/")):
+    if request.url.path.startswith(
+        ("/api/v1/query/", "/api/v1/agent/", "/api/v1/connections", "/api/v1/workspace")
+    ):
         limit = max(settings.sql_max_length, settings.question_max_length) * 8 + 1024
         content_length = request.headers.get("content-length")
         if content_length and (
