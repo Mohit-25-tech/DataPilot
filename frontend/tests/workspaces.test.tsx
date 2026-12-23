@@ -135,7 +135,7 @@ it('does not save failed or unvalidated SQL when saving from query history', asy
     total: 1, limit: 15, offset: 0,
   })
   render(<QueryClientProvider client={fresh}><QueryHistory /></QueryClientProvider>)
-  expect(await screen.findByText('DELETE FROM Customer')).toBeInTheDocument()
+  expect(await screen.findByText('FORBIDDEN_OPERATION')).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Save' }))
   await waitFor(() => expect(mocks.createSavedQuery).toHaveBeenCalledWith(expect.objectContaining({
     question: 'How many customers?',
