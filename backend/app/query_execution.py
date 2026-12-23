@@ -10,8 +10,9 @@ from datetime import date, datetime, time
 from decimal import Decimal
 from pathlib import Path
 from time import perf_counter
+from uuid import UUID
 
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import NullPool
 
@@ -60,6 +61,8 @@ def create_readonly_engine(database_url: str) -> Engine:
 def _json_value(value: object) -> object:
     if isinstance(value, bytes):
         return {"base64": base64.b64encode(value).decode("ascii")}
+    if isinstance(value, UUID):
+        return str(value)
     if isinstance(value, (date, datetime, time)):
         return value.isoformat()
     if isinstance(value, Decimal):
@@ -75,16 +78,132 @@ def _json_value(value: object) -> object:
     )
 
 
+def _collect_bounded_rows(
+    cursor, policy: SqlPolicy
+) -> tuple[list[str], list[list], bool]:
+    columns = list(cursor.keys())
+    rows: list[list] = []
+    size = len(
+        json.dumps(
+            {
+                "columns": columns,
+                "rows": [],
+                "returned_row_count": policy.max_rows,
+                "truncated": False,
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+    )
+    if size > policy.max_result_bytes:
+        raise ExecutionFailure(
+            "RESULT_LIMIT_EXCEEDED",
+            "Serialized result exceeds the size limit",
+        )
+    truncated = False
+    for index in range(policy.max_rows + 1):
+        record = cursor.fetchone()
+        if record is None:
+            break
+        if index == policy.max_rows:
+            truncated = True
+            break
+        row = [_json_value(value) for value in record]
+        size += len(json.dumps(row, ensure_ascii=False).encode("utf-8")) + (
+            2 if rows else 0
+        )
+        if size > policy.max_result_bytes:
+            raise ExecutionFailure(
+                "RESULT_LIMIT_EXCEEDED",
+                "Serialized result exceeds the size limit",
+            )
+        rows.append(row)
+    return columns, rows, truncated
+
+
+def _execute_postgres(
+    engine_factory: Callable[[], Engine],
+    sql: str,
+    policy: SqlPolicy,
+    *,
+    request_id: str,
+    execution_span,
+    started: float,
+) -> tuple[list[str], list[list], bool]:
+    from app.observability import record_execution
+
+    statement_ms = max(100, int(policy.timeout_seconds * 1000))
+    lock_ms = max(100, min(2000, statement_ms))
+    engine = engine_factory()
+    try:
+        with engine.connect() as connection:
+            try:
+                connection.execute(text("SET TRANSACTION READ ONLY"))
+                connection.execute(
+                    text(f"SET LOCAL statement_timeout = {statement_ms}")
+                )
+                connection.execute(text(f"SET LOCAL lock_timeout = {lock_ms}"))
+                if policy.allowed_schemas:
+                    # Set search_path strictly to validated, non-system identifiers.
+                    safe_path = ", ".join(
+                        f'"{name}"' for name in sorted(policy.allowed_schemas)
+                    )
+                    connection.execute(text(f"SET LOCAL search_path TO {safe_path}"))
+                cursor = connection.exec_driver_sql(sql)
+                try:
+                    return _collect_bounded_rows(cursor, policy)
+                finally:
+                    cursor.close()
+            finally:
+                connection.rollback()
+    except ExecutionFailure as exc:
+        record_execution(
+            "timeout" if exc.code == "QUERY_TIMEOUT" else "failed",
+            perf_counter() - started,
+        )
+        execution_span.set_attribute("sql.execution.code", exc.code)
+        logger.warning(
+            "query_execution_failed request_id=%s code=%s latency_ms=%s",
+            request_id,
+            exc.code,
+            round((perf_counter() - started) * 1000, 2),
+        )
+        raise
+    except (SQLAlchemyError, OSError) as exc:
+        orig = getattr(exc, "orig", exc)
+        sqlstate = getattr(orig, "sqlstate", None)
+        code = "QUERY_TIMEOUT" if sqlstate == "57014" else "EXECUTION_FAILED"
+        record_execution(
+            "timeout" if code == "QUERY_TIMEOUT" else "failed",
+            perf_counter() - started,
+        )
+        execution_span.set_attribute("sql.execution.code", code)
+        logger.warning(
+            "query_execution_failed request_id=%s code=%s sqlstate=%s latency_ms=%s",
+            request_id,
+            code,
+            sqlstate,
+            round((perf_counter() - started) * 1000, 2),
+        )
+        message = (
+            "Query exceeded the time limit"
+            if code == "QUERY_TIMEOUT"
+            else "Read-only query failed"
+        )
+        raise ExecutionFailure(code, message) from exc
+
+
 class QueryExecutionService:
     def __init__(
         self,
-        database_url: str,
+        database_url: str | None,
         schema_loader: Callable[[], SchemaResponse],
         policy_factory: Callable[[SchemaResponse], SqlPolicy] = policy_for_schema,
+        engine_factory: Callable[[], Engine] | None = None,
     ) -> None:
         self.database_url = database_url
         self.schema_loader = schema_loader
         self.policy_factory = policy_factory
+        self.engine_factory = engine_factory
 
     def execute(
         self, sql: str, *, request_id: str
@@ -108,6 +227,46 @@ class QueryExecutionService:
         validation = SqlValidator(schema, policy).validate(sql, request_id=request_id)
         if not validation.allowed:
             raise GuardrailRejected(validation)
+        dialect = schema.database.database_type
+        if dialect == "postgresql":
+            if self.engine_factory is None:
+                raise ExecutionFailure(
+                    "DATABASE_UNAVAILABLE", "PostgreSQL analytics engine unavailable"
+                )
+            started = perf_counter()
+            execution_span = trace.get_tracer("datapilot").start_span("sql.execute")
+            try:
+                columns, rows, truncated = _execute_postgres(
+                    self.engine_factory,
+                    sql,
+                    policy,
+                    request_id=request_id,
+                    execution_span=execution_span,
+                    started=started,
+                )
+            finally:
+                execution_span.end()
+            elapsed_ms = round((perf_counter() - started) * 1000, 2)
+            record_execution("completed", elapsed_ms / 1000)
+            result = QueryRows(
+                columns=columns,
+                rows=rows,
+                returned_row_count=len(rows),
+                truncated=truncated,
+            )
+            logger.info(
+                "query_execution request_id=%s dialect=postgresql "
+                "latency_ms=%s rows=%s truncated=%s",
+                request_id,
+                elapsed_ms,
+                result.returned_row_count,
+                result.truncated,
+            )
+            return validation, result, elapsed_ms
+        if not self.database_url:
+            raise ExecutionFailure(
+                "DATABASE_UNAVAILABLE", "SQLite database URL unavailable"
+            )
         engine = create_readonly_engine(self.database_url)
         started = perf_counter()
         execution_span = trace.get_tracer("datapilot").start_span("sql.execute")

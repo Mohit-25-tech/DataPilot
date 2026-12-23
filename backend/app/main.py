@@ -1,6 +1,7 @@
 """FastAPI application entry point."""
 
 import hmac
+from contextlib import asynccontextmanager
 from time import perf_counter
 from uuid import uuid4
 
@@ -9,9 +10,11 @@ from fastapi.responses import JSONResponse, Response
 
 from app.api.account import router as account_router
 from app.api.agent import router as agent_router
+from app.api.connections import router as connections_router
 from app.api.database import router as database_router
 from app.api.query import router as query_router
 from app.auth import require_user
+from app.connection_pool import pool_manager
 from app.core.config import settings
 from app.observability import (
     configure_logging,
@@ -22,11 +25,19 @@ from app.observability import (
     span,
 )
 
-app = FastAPI(title=settings.app_name)
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    yield
+    pool_manager.dispose_all()
+
+
+app = FastAPI(title=settings.app_name, lifespan=lifespan)
 configure_logging()
 app.include_router(database_router, dependencies=[Depends(require_user)])
 app.include_router(query_router, dependencies=[Depends(require_user)])
 app.include_router(agent_router, dependencies=[Depends(require_user)])
+app.include_router(connections_router)
 app.include_router(account_router)
 
 
@@ -48,6 +59,8 @@ async def observe_request(request: Request, call_next):
         "/api/v1/agent/ask",
         "/api/v1/account/me",
         "/api/v1/account/preferences",
+        "/api/v1/connections",
+        "/api/v1/connections/test",
     }
     path = request.url.path
     route = (
@@ -56,7 +69,15 @@ async def observe_request(request: Request, call_next):
         else (
             "/api/v1/database/tables/{table_name}"
             if path.startswith("/api/v1/database/tables/")
-            else "other"
+            else (
+                "/api/v1/connections/{connection_id}/test"
+                if path.startswith("/api/v1/connections/") and path.endswith("/test")
+                else (
+                    "/api/v1/connections/{connection_id}"
+                    if path.startswith("/api/v1/connections/")
+                    else "other"
+                )
+            )
         )
     )
     try:

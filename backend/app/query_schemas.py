@@ -12,6 +12,7 @@ GenerationStatus = Literal["generated", "cannot_answer"]
 
 class QueryGenerationRequest(BaseModel):
     question: str = Field(min_length=1, max_length=settings.question_max_length)
+    connection_id: str | None = Field(default=None, max_length=64)
 
     @field_validator("question", mode="before")
     @classmethod

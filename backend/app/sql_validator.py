@@ -76,8 +76,10 @@ _ALLOWED_NODES = frozenset(
 )
 
 
-def _violation(code: str, message: str) -> PolicyViolation:
-    return PolicyViolation(code=code, message=message, policy_id="sqlite-analytics-v1")
+def _violation(
+    code: str, message: str, policy_id: str = "sqlite-analytics-v1"
+) -> PolicyViolation:
+    return PolicyViolation(code=code, message=message, policy_id=policy_id)
 
 
 def _schema_map(schema: SchemaResponse) -> dict[str, dict[str, str]]:
@@ -111,10 +113,34 @@ def _has_ambiguous_column(tree: exp.Expression, schema: SchemaResponse) -> bool:
     return False
 
 
+_SUPPORTED_DIALECTS = frozenset({"sqlite", "postgresql"})
+_PG_SQLGLOT_DIALECT = "postgres"
+
+
+def _sqlglot_dialect(dialect: str) -> str:
+    return _PG_SQLGLOT_DIALECT if dialect == "postgresql" else dialect
+
+
+def _pg_schema_map(schema: SchemaResponse, default_schema: str) -> dict:
+    nested: dict[str, dict[str, dict[str, str]]] = {}
+    for table in schema.tables:
+        if "." in table.name:
+            schema_name, table_name = table.name.split(".", 1)
+        else:
+            schema_name, table_name = default_schema, table.name
+        nested.setdefault(schema_name, {})[table_name] = {
+            column.name: column.data_type for column in table.columns
+        }
+    return nested
+
+
 class SqlValidator:
     def __init__(self, schema: SchemaResponse, policy: SqlPolicy) -> None:
         self.schema = schema
         self.policy = policy
+
+    def _fail(self, code: str, message: str) -> PolicyViolation:
+        return _violation(code, message, policy_id=self.policy.version)
 
     def validate(self, sql: str, *, request_id: str | None = None) -> ValidationResult:
         from app.observability import record_sql_rejection, span
@@ -148,24 +174,26 @@ class SqlValidator:
 
     def _check(self, sql: str) -> PolicyViolation | None:
         if not sql or not sql.strip():
-            return _violation("INVALID_SQL", "SQL must not be empty")
+            return self._fail("INVALID_SQL", "SQL must not be empty")
         if len(sql) > self.policy.max_sql_length:
-            return _violation("SQL_TOO_LONG", "SQL exceeds the configured length limit")
+            return self._fail("SQL_TOO_LONG", "SQL exceeds the configured length limit")
         if any(ord(char) < 32 and char not in "\t\n\r" for char in sql):
-            return _violation(
+            return self._fail(
                 "INVALID_SQL", "SQL contains an invalid control character"
             )
         dialect = self.schema.database.database_type
-        if dialect != "sqlite":
-            return _violation(
-                "UNSUPPORTED_DIALECT", "Secure execution supports SQLite only"
+        if dialect not in _SUPPORTED_DIALECTS:
+            return self._fail(
+                "UNSUPPORTED_DIALECT",
+                "Secure execution supports SQLite and PostgreSQL only",
             )
+        read_dialect = _sqlglot_dialect(dialect)
         try:
-            statements = sqlglot.parse(sql, read=dialect, error_level="RAISE")
+            statements = sqlglot.parse(sql, read=read_dialect, error_level="RAISE")
         except (ParseError, ValueError, TypeError, RecursionError):
-            return _violation("INVALID_SQL", "SQL could not be parsed")
+            return self._fail("INVALID_SQL", "SQL could not be parsed")
         if len(statements) != 1 or statements[0] is None:
-            return _violation(
+            return self._fail(
                 "MULTIPLE_STATEMENTS", "Exactly one SQL statement is required"
             )
         tree = statements[0]
@@ -173,75 +201,137 @@ class SqlValidator:
         if len(nodes) > self.policy.max_ast_nodes or any(
             node.depth > 100 for node in nodes
         ):
-            return _violation(
+            return self._fail(
                 "QUERY_TOO_COMPLEX", "SQL query exceeds the complexity limit"
             )
         if not isinstance(tree, _QUERY_ROOTS):
-            return _violation(
+            return self._fail(
                 "FORBIDDEN_OPERATION", "Only read-only SELECT queries are allowed"
             )
+        allowed_funcs = self.policy.supported_functions | {
+            "CAST",
+            "CASE",
+            "EXISTS",
+            "IF",
+            "TIME_TO_STR",
+            "TS_OR_DS_TO_TIMESTAMP",
+        }
         for node in nodes:
+            if isinstance(
+                node,
+                (
+                    exp.Insert,
+                    exp.Update,
+                    exp.Delete,
+                    exp.Merge,
+                    exp.Create,
+                    exp.Drop,
+                    exp.Alter,
+                    exp.Copy,
+                    exp.Grant,
+                    exp.Revoke,
+                    exp.Command,
+                ),
+            ):
+                return self._fail(
+                    "FORBIDDEN_OPERATION",
+                    "Write or administrative SQL is not allowed",
+                )
             if isinstance(node, exp.Select) and not node.expressions:
-                return _violation("INVALID_SQL", "SELECT must contain a projection")
+                return self._fail("INVALID_SQL", "SELECT must contain a projection")
             if isinstance(node, exp.Func):
                 function_name = (
                     node.name.upper()
                     if isinstance(node, exp.Anonymous)
                     else node.sql_name().upper()
                 )
-                if function_name not in self.policy.supported_functions | {
-                    "CAST",
-                    "CASE",
-                    "EXISTS",
-                    "IF",
-                    "TIME_TO_STR",
-                    "TS_OR_DS_TO_TIMESTAMP",
-                }:
-                    return _violation(
+                if function_name not in allowed_funcs:
+                    return self._fail(
                         "FORBIDDEN_FUNCTION", "SQL function is not approved"
                     )
             elif type(node).__name__ not in _ALLOWED_NODES:
-                return _violation(
+                return self._fail(
                     "UNSUPPORTED_SYNTAX", "SQL construct is not supported"
                 )
-            if isinstance(node, exp.Table) and (node.db or node.catalog):
-                return _violation(
-                    "UNSUPPORTED_SYNTAX", "Qualified database names are not supported"
-                )
+            if isinstance(node, exp.Table):
+                if node.catalog:
+                    return self._fail(
+                        "UNSUPPORTED_SYNTAX",
+                        "Cross-database table names are not supported",
+                    )
+                if dialect == "sqlite" and node.db:
+                    return self._fail(
+                        "UNSUPPORTED_SYNTAX",
+                        "Qualified database names are not supported",
+                    )
+                if dialect == "postgresql" and node.db:
+                    if not self.policy.schema_allowed(node.db):
+                        return self._fail(
+                            "RESTRICTED_SCHEMA",
+                            "SQL references an unauthorized schema",
+                        )
         actual_tables = {table.name.casefold() for table in self.schema.tables}
+        default_pg_schema = (
+            next(iter(sorted(self.policy.allowed_schemas)), "public")
+            if dialect == "postgresql"
+            else ""
+        )
         for scope in traverse_scope(tree):
             for _, source in scope.selected_sources.values():
                 if isinstance(source, exp.Table):
                     table_name = source.name.casefold()
-                    if table_name not in actual_tables:
-                        return _violation(
+                    qualified_name = (
+                        f"{source.db.casefold()}.{table_name}"
+                        if dialect == "postgresql" and source.db
+                        else table_name
+                    )
+                    candidate = (
+                        qualified_name
+                        if qualified_name in actual_tables
+                        else table_name
+                    )
+                    if candidate not in actual_tables:
+                        return self._fail(
                             "UNKNOWN_TABLE", "SQL references an unknown table"
                         )
-                    if not self.policy.table_allowed(table_name):
-                        return _violation(
+                    if not self.policy.table_allowed(candidate):
+                        return self._fail(
                             "RESTRICTED_TABLE", "SQL references a restricted table"
                         )
         try:
+            qualify_schema = (
+                _pg_schema_map(self.schema, default_pg_schema)
+                if dialect == "postgresql"
+                and any("." in t.name for t in self.schema.tables)
+                else _schema_map(self.schema)
+            )
             qualified = qualify(
                 tree.copy(),
-                dialect=dialect,
-                schema=_schema_map(self.schema),
+                dialect=read_dialect,
+                schema=qualify_schema,
                 validate_qualify_columns=True,
                 expand_stars=True,
             )
         except (OptimizeError, ValueError, KeyError, RecursionError):
             if _has_ambiguous_column(tree, self.schema):
-                return _violation(
+                return self._fail(
                     "AMBIGUOUS_COLUMN", "SQL column reference is ambiguous"
                 )
-            return _violation("UNKNOWN_COLUMN", "SQL references an unknown column")
+            return self._fail("UNKNOWN_COLUMN", "SQL references an unknown column")
         for scope in traverse_scope(qualified):
             for column in scope.columns:
                 source = scope.selected_sources.get(column.table)
                 if source and isinstance(source[1], exp.Table):
-                    table_name = source[1].name
+                    raw_tbl = source[1].name
+                    table_name = (
+                        f"{source[1].db}.{raw_tbl}"
+                        if dialect == "postgresql"
+                        and source[1].db
+                        and f"{source[1].db}.{raw_tbl}".casefold() in actual_tables
+                        else raw_tbl
+                    )
                     if not self.policy.column_allowed(table_name, column.name):
-                        return _violation(
+                        return self._fail(
                             "RESTRICTED_COLUMN", "SQL references a restricted column"
                         )
         return None
