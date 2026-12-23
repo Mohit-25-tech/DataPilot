@@ -54,7 +54,7 @@ In a second PowerShell window, run the checks from `backend`:
 
 ## Frontend
 
-Phase 9 replaces the Vite placeholder with a Next.js App Router dashboard. Start the backend first; the frontend uses a same-origin server proxy for the existing FastAPI endpoints. The app listens on port 3001 so it can run beside the Phase 7 Grafana example on port 3000.
+Phase 10 adds a public landing page, Supabase email/password authentication, and a separate application PostgreSQL database. The existing analytics dashboard is protected at `/app`; Chinook SQLite remains the analytics source. Start the backend first; the frontend uses a same-origin server proxy. The app listens on port 3001 so it can run beside the Phase 7 Grafana example on port 3000. See [Phase 10 setup and migration commands](docs/auth-application-architecture.md).
 
 ```powershell
 cd frontend
@@ -63,7 +63,7 @@ if (!(Test-Path .env.local)) { Copy-Item .env.example .env.local }
 npm run dev
 ```
 
-Open <http://127.0.0.1:3001>. The dashboard displays unavailable states when the backend or optional monitoring data is not configured. To check the frontend, run `npm run lint`, `npm run typecheck`, `npm test`, `npm run test:e2e`, and `npm run build` from `frontend`.
+Open <http://127.0.0.1:3001>. Sign in to access `/app`. The dashboard displays unavailable states when the backend or optional monitoring data is not configured. To check the frontend, run `npm run lint`, `npm run typecheck`, `npm test`, `npm run test:e2e`, and `npm run build` from `frontend`.
 
 Only `NEXT_PUBLIC_` variables are exposed to browser code. Keep `BACKEND_METRICS_TOKEN` and other server settings in ignored `.env.local`. See the [frontend architecture and startup guide](docs/frontend-architecture.md) for API integration, data handling, screenshots, and verification steps.
 
