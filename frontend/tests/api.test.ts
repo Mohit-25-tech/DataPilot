@@ -26,4 +26,9 @@ describe('typed API client', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: { code: 'REQUEST_TOO_LARGE', message: 'Request is too large.' } }), { status: 413 })))
     await expect(api.ask('x')).rejects.toMatchObject({ status: 413, code: 'REQUEST_TOO_LARGE' } satisfies Partial<ApiError>)
   })
+
+  it('surfaces FastAPI string detail messages cleanly', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: 'Application database unavailable' }), { status: 503 })))
+    await expect(api.account()).rejects.toMatchObject({ status: 503, message: 'Application database unavailable' } satisfies Partial<ApiError>)
+  })
 })
