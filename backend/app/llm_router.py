@@ -178,6 +178,9 @@ class LLMRouter:
                 ),
             )
         if provider == "groq":
+            schema_json = json.dumps(
+                response_schema.model_json_schema(), separators=(",", ":")
+            )
             async with groq.AsyncGroq(
                 api_key=key, timeout=self.config.llm_timeout_seconds, max_retries=0
             ) as client:
@@ -186,13 +189,17 @@ class LLMRouter:
                     messages=[
                         {
                             "role": "system",
-                            "content": "Return a JSON object. "
-                            + prompt.system_instruction,
+                            "content": (
+                                "Return ONLY a valid JSON object matching this exact "
+                                f"JSON schema: {schema_json}. "
+                                + prompt.system_instruction
+                            ),
                         },
                         {"role": "user", "content": prompt.user_content},
                     ],
                     response_format={"type": "json_object"},
                     temperature=self.config.llm_temperature,
+                    max_tokens=self.config.llm_max_output_tokens,
                 )
             content = result.choices[0].message.content
             if not content:
