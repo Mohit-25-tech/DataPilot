@@ -13,6 +13,13 @@ class Settings(BaseSettings):
     database_url: str = Field(
         default="sqlite:///./data/chinook.sqlite", validation_alias="DATABASE_URL"
     )
+    app_database_url: SecretStr | None = Field(
+        default=None, validation_alias="APP_DATABASE_URL"
+    )
+    supabase_url: str | None = Field(default=None, validation_alias="SUPABASE_URL")
+    supabase_publishable_key: SecretStr | None = Field(
+        default=None, validation_alias="SUPABASE_PUBLISHABLE_KEY"
+    )
     llm_provider: str = Field(default="gemini", validation_alias="LLM_PROVIDER")
     llm_model: str | None = Field(default=None, validation_alias="LLM_MODEL")
     gemini_api_key: SecretStr | None = Field(
