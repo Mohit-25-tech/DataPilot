@@ -1,65 +1,133 @@
-# DataPilot design system
+# DataPilot Design System (Direction A — Graphite & Emerald)
 
-## Direction and foundations
+> **Source of truth:** [frontend/app/globals.css](file:///C:/Users/MOHIT/OneDrive/Desktop/personal_pro/mcp-project/frontend/app/globals.css) and [frontend/app/layout.tsx](file:///C:/Users/MOHIT/OneDrive/Desktop/personal_pro/mcp-project/frontend/app/layout.tsx).
+> *(Replaces obsolete `frontend/src/style.css` reference and the earlier dark-navy/periwinkle palette.)*
 
-DataPilot uses a restrained enterprise analytics visual language: dark navy surfaces, clear information hierarchy, electric blue actions, and teal status or exploration accents. Dense data remains easy to scan. The default theme is dark; a `.light` class on the document root switches to the prepared light token set.
+## 1. Visual Direction & Theme Switching
 
-The source of truth for theme values is `frontend/src/style.css`. Tailwind CSS v4 exposes the semantic values through classes such as `bg-background`, `text-foreground`, `border-border`, `bg-card`, and `text-muted-foreground`. Use those names in application components rather than embedding palette values. shadcn/ui is the base for controls and overlays. Add its source components individually when a screen needs them; adapt any 21st.dev or React Bits source to these tokens.
+DataPilot uses **Direction A — Graphite & Emerald Technical SaaS**:
+- Matte dark graphite surfaces by default (`:root`) with hairline `1px` borders instead of heavy drop shadows.
+- Crisp high-contrast light mode toggled via `html.light`, preserving existing Supabase-persisted theme preferences (`account.theme`) and `localStorage` fallback.
+- Restrained emerald accent (`#2ECF8E` dark / `#067647` light) symbolizing verified read-only SQL and PostgreSQL safety.
+- No excessive gradients, glassmorphism, decorative animations inside `/app`, or generic marketing headlines inside workspace pages.
 
-## Tokens
+## 2. Verified Color Tokens & WCAG 2.1 Contrast
 
-| Role | Dark value | Light value | Use |
+All foreground/background combinations below were programmatically calculated using WCAG 2.1 relative luminance.
+
+> **Correction from Phase 13B.1 proposal:** `#0E8F5B` on `#FFFFFF` scored **4.12:1 (FAIL)** for normal text. Light primary/success emerald was darkened to **`#067647`** (**5.69:1 on `#FFFFFF`**, **5.40:1 on `#F8F9FA`**).
+
+| Token | Dark Value | Light Value | Verified Contrast (Dark / Light) | Purpose |
+| --- | --- | --- | --- | --- |
+| `--background` | `#0B0D0F` | `#F8F9FA` | — | Page canvas |
+| `--sidebar` | `#0E1114` | `#F1F3F5` | — | Navigation rail |
+| `--card` | `#12161A` | `#FFFFFF` | — | Primary surface |
+| `--popover` | `#161B21` | `#FFFFFF` | — | Dialogs, sheets, tooltips, menus |
+| `--surface-2` | `#181D23` | `#ECEFF2` | — | Secondary fills, table headers |
+| `--surface-3` | `#1F262E` | `#E2E7EC` | — | Hover/active nested surface |
+| `--foreground` | `#EDF1F5` | `#14191F` | `17.15:1` / `16.76:1` (on `--background`) | Primary text |
+| `--muted` (`--muted-foreground`) | `#8B98A5` | `#525D6A` | `6.17:1` / `6.70:1` (on `--card`) | Secondary text, labels |
+| `--border` | `#232A32` | `#DFE4E9` | — | Hairline structural border |
+| `--border-strong` | `#343E4A` | `#C5CDD6` | — | Hover / popover border |
+| `--primary` / `--success` | `#2ECF8E` | `#067647` | `9.67:1` (on `#0B0D0F`) / `5.69:1` (on `#FFFFFF`) | Primary CTA, validated SQL |
+| `--primary-foreground` | `#062016` | `#FFFFFF` | `8.51:1` / `5.69:1` (on `--primary`) | Label on primary buttons |
+| `--warning` | `#E5A93C` | `#9A5B00` | `8.72:1` / `5.43:1` (on `--card`) | Fallbacks, timeouts, caveats |
+| `--danger` (`--destructive`) | `#F06B77` | `#B42332` | `6.12:1` / `6.51:1` (on `--card`) | Errors, guardrail rejections |
+| `--info` | `#6AA6F8` | `#1D4ED8` | `7.29:1` / `6.70:1` (on `--card`) | Informational highlights |
+
+### SQL Syntax Tokens (Verified on `--card`)
+| Token | Dark | Contrast | Light | Contrast |
+| --- | --- | --- | --- | --- |
+| `--sql-keyword` | `#6EE7B7` | `11.92:1` | `#047857` | `5.48:1` |
+| `--sql-string` | `#93C5FD` | `10.08:1` | `#1D4ED8` | `6.70:1` |
+| `--sql-number` | `#FCD34D` | `12.61:1` | `#9A4A00` | `6.26:1` |
+| `--sql-function` | `#C4B5FD` | `9.85:1` | `#6D28D9` | `7.10:1` |
+| `--sql-comment` | `#8A94A0` | `5.91:1` | `#5C6672` | `5.84:1` |
+
+### Shared Chart Palette (`frontend/lib/chart-theme.ts`)
+Use `CHART_SERIES_VARS` (`--chart-1`..`--chart-6`) instead of hardcoded hex arrays, and pair every series with labels or legends so color is never the sole indicator.
+
+| Series | Dark | Light |
+| --- | --- | --- |
+| `--chart-1` (Emerald) | `#2ECF8E` | `#067647` |
+| `--chart-2` (Steel Blue) | `#5B9BF0` | `#2563EB` |
+| `--chart-3` (Amber) | `#E5A93C` | `#B45309` |
+| `--chart-4` (Slate Violet) | `#9B8CF2` | `#6D28D9` |
+| `--chart-5` (Coral) | `#E57A6A` | `#C2410C` |
+| `--chart-6` (Teal) | `#38B2AC` | `#0F766E` |
+
+## 3. Typography, Spacing & Elevation
+
+- **Fonts:** `Geist` (`--font-sans`) and `Geist_Mono` (`--font-mono`) loaded via built-in `next/font/google` in `frontend/app/layout.tsx` (automatically self-hosted during Next.js production builds, with system sans/mono fallbacks).
+- **Scale:**
+  - App page title (`h1`): `clamp(20px, 2.1vw, 26px)`, weight `620`, tracking `-0.025em`.
+  - Section title (`h2`/`h3`): `14px`, weight `600`.
+  - Body / UI: `13.5px–14px`, line-height `1.5`.
+  - Table cells / SQL: `12.5px–13px`, `tabular-nums` on numbers, `font-mono` for SQL/IDs/latencies.
+  - Uppercase labels/headers: `11px`, weight `600`, tracking `0.06em`.
+- **Spacing & chrome tokens:** `4px` base grid; `--sidebar-width: 240px`; `--sidebar-collapsed-width: 64px`; `--topbar-height: 56px`; desktop content padding `24px`.
+- **Radii:** `--radius-xs` (`4px`), `--radius-sm` (`6px`, buttons/nav), `--radius-md` (`7px`, inputs/selects), `--radius-lg` (`10px`, cards/dialogs/SQL blocks), `--radius-xl` (`12px`).
+- **Elevation:** Default cards use `1px solid var(--border)` with no heavy drop shadow. `--shadow-popover` is reserved strictly for floating overlays (`Dialog`, `Sheet`, `Tooltip`, `CommandDialog`, `Select`, `ChartTooltip`, `Toaster`).
+
+## 4. Reusable UI Primitives (`frontend/components/ui/`)
+
+| Component | File | Underlying Package | Notes |
 | --- | --- | --- | --- |
-| Background | `#0b1220` | `#f5f8fc` | Page canvas |
-| Foreground | `#edf3fc` | `#172337` | Primary text |
-| Card | `#121d2d` | `#ffffff` | Panels and data surfaces |
-| Primary | `#61adff` | `#145da8` | Main action and active selection |
-| Accent | `#42d6c4` | `#086e69` | Secondary emphasis and positive exploration |
-| Muted foreground | `#a8b9cd` | `#53677f` | Supporting text |
-| Border | `#34445b` | `#cad5e3` | Dividers and control edges |
-| Destructive | `#ff7d88` | `#b42332` | Dangerous actions and errors |
+| `Button` | `button.tsx` | `@radix-ui/react-slot`, `cva` | `default`, `secondary`, `outline`, `ghost`, `destructive`; `sm`, `default`, `lg`, `icon` |
+| `Badge` | `badge.tsx` | `cva` | `default`, `success`, `warning`, `danger`, `info`, `outline` |
+| `Card` | `card.tsx` | Native | Hairline surface + `CardHeader`, `CardTitle`, `CardDescription`, `CardContent`, `CardFooter` |
+| `Dialog` | `dialog.tsx` | `@radix-ui/react-dialog` | Focus trap, `Esc` dismiss, close button, accessible title/description |
+| `AlertDialog` | `alert-dialog.tsx` | `@radix-ui/react-dialog` | Explicit `role="alertdialog"`, Cancel + destructive Action (zero extra package) |
+| `Sheet` | `sheet.tsx` | `@radix-ui/react-dialog` | Slide-over drawer (`left`, `right`, `top`, `bottom`) |
+| `Command` | `command.tsx` | `cmdk` + `Dialog` | `⌘K` / `Ctrl+K` palette primitives |
+| `Toaster` / `toast` | `sonner.tsx` | `sonner` | Auto-syncs with `html.light` via `MutationObserver` |
+| `Tabs` | `tabs.tsx` | `@radix-ui/react-tabs` | Arrow-key roving focus |
+| `Tooltip` | `tooltip.tsx` | `@radix-ui/react-tooltip` | Wrapped globally in `TooltipProvider` (`delayDuration=250`) |
+| `Select` | `select.tsx` | `@radix-ui/react-select` | Replaces native `<select>` elements |
+| `Table` | `table.tsx` | Native | Semantic responsive table with horizontal scroll wrapper |
+| `Skeleton` | `skeleton.tsx` | Native | Calm opacity pulse, respects reduced motion |
+| `Input`, `Textarea`, `Label` | `input.tsx`, `textarea.tsx`, `label.tsx` | Native | Consistent border, focus ring, and `aria-invalid` styles |
 
-`--primary-foreground`, `--accent-foreground`, and `--destructive-foreground` provide the corresponding label colors. `--ring` defines keyboard focus. The five chart tokens distinguish series; pair each series with a legend label, pattern, or direct annotation so color is not the only signal. `--sidebar-*` tokens keep navigation distinct from the workspace. `--shadow-card` and `--shadow-popover` provide two elevation levels; prefer borders for dense data panels.
+## 5. Shared Domain Components (`frontend/components/shared/`)
 
-## Typography and layout
+Subsequent phases (13B.3–13B.6) should consume these instead of re-implementing patterns per page:
 
-- Use Inter when available, then system sans-serif. Do not require a remote font to render the app.
-- Page title: 30–36 px, semibold. Section title: 20–24 px, semibold. Body: 14–16 px. Metadata: 12–13 px with sufficient contrast. SQL, IDs, and numbers use a readable monospace stack and tabular numerals.
-- Use a 4 px spacing unit. Common gaps are 8, 12, 16, 24, and 32 px. Keep a consistent 24 px desktop content inset and 16 px mobile inset.
-- Use `--radius` (12 px) for cards and dialogs, 8 px for controls, and a smaller radius for badges. Use the provided `radius-sm` through `radius-xl` utilities.
-- Keep the public landing page wider and more expressive. App workspaces should favor a stable sidebar, a compact header, and a flexible main pane. At narrow widths, collapse the sidebar into an accessible sheet and allow tables to scroll horizontally.
+- `PageHeader` — Consistent compact `/app` header (`title`, `description`, `badge`, `actions`).
+- `EmptyState` — Icon + title + guidance + optional CTA (never fake content).
+- `ErrorBanner` — `role="alert"` inline error with optional `Retry` button.
+- `ConfirmDialog` — Reusable destructive/non-destructive modal confirmation.
+- `CommandPalette` — Global `⌘K` palette; accepts parent `connections` prop to avoid duplicate API requests.
+- `SqlCodeBlock` — Line-numbered, dark/light-safe SQL highlighter with dialect pill, validated lock icon, clipboard copy + `toast` + `aria-live` status.
+- `ChartTooltip` — Shared theme-aware Recharts tooltip with tabular-nums formatting.
+- `StatusBadge` — Unified semantic status badges (`completed`, `connected`, `live`, `rejected`, `failed`, `timeout`, `degraded`, `mocked`, `demo`, etc.).
+- `KpiStrip` — Hairline-divided compact grid supporting 2–5 metrics cleanly with optional info tooltips (eliminates orphan cards).
 
-## Component rules
+## 6. Dependencies & Verified Licenses
 
-| Element | Design rule |
-| --- | --- |
-| Buttons | Primary for one main action per region; secondary, outline, ghost, and destructive variants for clear hierarchy. Minimum 40 px target height, visible focus, and explicit disabled state. |
-| Cards | Use `card` surface and `border`; reserve shadows for floating or featured surfaces. Headers identify the metric or task, with source and time range near values. |
-| Inputs | Pair every field with a visible label, hint when needed, and inline error text. Do not rely on placeholder text as a label. |
-| Navigation | Show current location with text and state, not color alone. Preserve keyboard order and include a skip link when the app shell is built. |
-| Sidebar | Group destinations by task. Keep its active item persistent, support a collapsed state, and use a sheet on small screens. |
-| Tables | Default to compact but readable rows, aligned numeric columns, sortable headers with announced state, and clear empty/error states. Avoid animation during data refresh. |
-| Modals | Use shadcn Dialog or AlertDialog as appropriate. Give each a title, focus management, Escape behavior, and a clear cancel path. |
-| Loading | Prefer skeletons matching the final layout; use a spinner only for short local actions. Announce long operations with a status message. |
-| Errors | Show what failed, the affected scope, and a safe retry or recovery action. Destructive alerts use the destructive token and plain language. |
+Newly installed in Phase 13B.2 (all **MIT**, free, React 19 / Next.js 16 compatible):
 
-## Screen architecture for later phases
+| Package | Version | License |
+| --- | --- | --- |
+| `@radix-ui/react-dialog` | `1.3.6` | MIT |
+| `@radix-ui/react-tabs` | `1.2.6` | MIT |
+| `@radix-ui/react-select` | `2.5.1` | MIT |
+| `@radix-ui/react-tooltip` | `1.5.1` | MIT |
+| `cmdk` | `1.1.1` | MIT |
+| `sonner` | `2.0.8` | MIT |
 
-The public landing page and authentication pages use a public shell. Product screens share an application shell with sidebar, header, workspace area, and contextual status. Keep feature routes separate from reusable primitives, layout components, and domain components. Do not place feature logic in the shared UI layer.
+External design references ([reactbits.dev](https://reactbits.dev/), [21st.dev](https://21st.dev/), [motionsites.ai](https://motionsites.ai/)) — no paid templates purchased; free MIT + Commons Clause React Bits accents are reserved for the public landing page in Phase 13B.3.
 
-| Future screen | Main UI composition |
-| --- | --- |
-| Public landing | Hero, product explanation, trust and guardrail story, call to action |
-| Authentication | Focused form card, validation, recovery and account states |
-| Analytics dashboard | KPI cards, filters, charts, and recent activity |
-| AI query workspace | Prompt area, query state, explanation, result preview |
-| SQL editor and results | Editor, run controls, results table, safety feedback |
-| Query history | Search and filters, history table, detail panel |
-| Observability dashboard | Health metrics, time range, trace or event lists |
-| Guardrail and security dashboard | Policy summaries, findings, review details |
-| Evaluation dashboard | Metric summaries, comparisons, case detail |
-| Settings and user management | Section navigation, forms, member table, permissions |
+## 7. Motion & Accessibility Rules
 
-## Motion and accessibility
+- Keep `/app` workflows calm: zero entrance bounce, zero animations on table/chart data refresh, `120–160ms` micro-transitions only.
+- Honor `@media (prefers-reduced-motion: reduce)` globally.
+- Always pair status colors with icons/text, label every form field explicitly, preserve single `<h1>` per page, maintain keyboard navigation (`Esc`, `⌘K`, arrow keys in `Tabs`/`Select`/`Command`), and verify contrast in both dark and light modes.
 
-Use motion selectively to explain state changes. React Bits effects belong mainly on the public landing page or small, noncritical moments. Keep chart and table updates calm. Respect `prefers-reduced-motion`; the global stylesheet already minimizes transitions and animations for that preference. Support keyboard operation, visible focus, semantic headings, labels, accessible contrast, and responsive layouts. Review imported components for these requirements before use.
+## 8. Phase 13B Progress
+
+- **13B.1 — UI/UX Research & Design System Proposal:** Complete ([ui-ux-redesign-plan.md](file:///C:/Users/MOHIT/OneDrive/Desktop/personal_pro/mcp-project/docs/ui-ux-redesign-plan.md)).
+- **13B.2 — Design Foundations & Reusable UI Primitives:** Complete (tokens, Geist fonts, 13 new + 3 refined `ui/` primitives, 9 `shared/` domain components, `chart-theme.ts`, unit tests, updated docs).
+- **13B.3 — Public Landing & Auth Pages:** Pending.
+- **13B.4 — App Shell, Overview & AI Workspace:** Pending.
+- **13B.5 — Personal Workspace & Data Pages:** Pending.
+- **13B.6 — Operations, Polish & Final QA:** Pending.
