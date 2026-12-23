@@ -210,3 +210,38 @@ def test_sql_generation_fallback_still_requires_guardrail_validation():
             connection.execute(text("SELECT COUNT(*) FROM Customer")).scalar_one() == 0
         )
     engine.dispose()
+
+
+def test_groq_embeds_json_schema_and_rejects_mismatched_keys(monkeypatch):
+    from app.agent_schemas import IntentDecision
+
+    captured = {}
+
+    class FakeClient:
+        def __init__(self):
+            self.chat = SimpleNamespace(completions=self)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def create(self, **kwargs):
+            captured.update(kwargs)
+            content = '{"classification":"analytical_query"}'
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content=content))],
+                model="openai/gpt-oss-120b",
+                usage=SimpleNamespace(
+                    prompt_tokens=160, completion_tokens=139, total_tokens=299
+                ),
+            )
+
+    monkeypatch.setattr(groq, "AsyncGroq", lambda **_kwargs: FakeClient())
+    router = LLMRouter("intent", config(LLM_INTENT_ROUTE="groq"))
+    with pytest.raises(GenerationFailure) as raised:
+        asyncio.run(router.generate_structured(PROMPT, IntentDecision))
+    assert raised.value.category == "malformed_output"
+    assert '"intent"' in captured["messages"][0]["content"]
+    assert captured["max_tokens"] == 2048
