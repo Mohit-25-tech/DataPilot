@@ -20,6 +20,29 @@ class Settings(BaseSettings):
     supabase_publishable_key: SecretStr | None = Field(
         default=None, validation_alias="SUPABASE_PUBLISHABLE_KEY"
     )
+    # Phase 11: Dynamic analytics connections and credential encryption.
+    connection_encryption_key: SecretStr | None = Field(
+        default=None, validation_alias="CONNECTION_ENCRYPTION_KEY"
+    )
+    connection_encryption_previous_keys: SecretStr | None = Field(
+        default=None, validation_alias="CONNECTION_ENCRYPTION_PREVIOUS_KEYS"
+    )
+    connection_pool_max_sources: int = Field(
+        default=20, ge=1, le=200, validation_alias="CONNECTION_POOL_MAX_SOURCES"
+    )
+    connection_pool_size: int = Field(
+        default=2, ge=1, le=10, validation_alias="CONNECTION_POOL_SIZE"
+    )
+    connection_pool_idle_seconds: int = Field(
+        default=300, ge=30, le=3600, validation_alias="CONNECTION_POOL_IDLE_SECONDS"
+    )
+    connection_connect_timeout_seconds: int = Field(
+        default=5, ge=1, le=30, validation_alias="CONNECTION_CONNECT_TIMEOUT_SECONDS"
+    )
+    # Keep false in production; enable only for controlled local integration tests.
+    connection_allow_private_networks: bool = Field(
+        default=False, validation_alias="CONNECTION_ALLOW_PRIVATE_NETWORKS"
+    )
     llm_provider: str = Field(default="gemini", validation_alias="LLM_PROVIDER")
     llm_model: str | None = Field(default=None, validation_alias="LLM_MODEL")
     gemini_api_key: SecretStr | None = Field(
