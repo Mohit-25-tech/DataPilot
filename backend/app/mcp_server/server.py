@@ -4,6 +4,8 @@ import asyncio
 import logging
 import os
 from collections.abc import Awaitable, Callable
+from contextlib import contextmanager
+from contextvars import ContextVar
 from time import perf_counter
 from typing import TypeVar
 from uuid import UUID, uuid4
@@ -66,11 +68,30 @@ class ToolFailure(Exception):
         super().__init__(code)
 
 
+# Per-task request context for safe in-process MCP calls (never global mutable state).
+_request_connection_var: ContextVar[tuple[str | None, str | None] | None] = ContextVar(
+    "datapilot_request_connection", default=None
+)
+
+
+@contextmanager
+def connection_scope(connection_id: str | None, owner_id: str | None):
+    token = _request_connection_var.set((connection_id, owner_id))
+    try:
+        yield
+    finally:
+        _request_connection_var.reset(token)
+
+
 def _active_context() -> AnalyticsContext | None:
-    connection_id = os.environ.get("DATAPILOT_CONNECTION_ID")
+    scoped = _request_connection_var.get()
+    if scoped is not None:
+        connection_id, owner_raw = scoped
+    else:
+        connection_id = os.environ.get("DATAPILOT_CONNECTION_ID")
+        owner_raw = os.environ.get("DATAPILOT_OWNER_ID")
     if not connection_id or connection_id == "demo":
         return None
-    owner_raw = os.environ.get("DATAPILOT_OWNER_ID")
     if not owner_raw:
         raise ToolFailure("CONNECTION_NOT_AVAILABLE")
     try:
