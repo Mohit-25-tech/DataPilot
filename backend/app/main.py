@@ -4,12 +4,14 @@ import hmac
 from time import perf_counter
 from uuid import uuid4
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
+from app.api.account import router as account_router
 from app.api.agent import router as agent_router
 from app.api.database import router as database_router
 from app.api.query import router as query_router
+from app.auth import require_user
 from app.core.config import settings
 from app.observability import (
     configure_logging,
@@ -22,9 +24,10 @@ from app.observability import (
 
 app = FastAPI(title=settings.app_name)
 configure_logging()
-app.include_router(database_router)
-app.include_router(query_router)
-app.include_router(agent_router)
+app.include_router(database_router, dependencies=[Depends(require_user)])
+app.include_router(query_router, dependencies=[Depends(require_user)])
+app.include_router(agent_router, dependencies=[Depends(require_user)])
+app.include_router(account_router)
 
 
 @app.middleware("http")
@@ -43,6 +46,8 @@ async def observe_request(request: Request, call_next):
         "/api/v1/query/validate",
         "/api/v1/query/ask",
         "/api/v1/agent/ask",
+        "/api/v1/account/me",
+        "/api/v1/account/preferences",
     }
     path = request.url.path
     route = (

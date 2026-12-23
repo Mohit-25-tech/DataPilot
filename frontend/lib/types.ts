@@ -18,6 +18,7 @@ export interface AgentResponse {
   metrics: { total_latency_ms: number; input_tokens: number | null; output_tokens: number | null; model_identifier: string | null; provider_attempts: ProviderAttempt[]; fallback_count: number; estimated_cost_usd: string | null }
 }
 export interface DatabaseHealth { status: string; database_type: string | null; available: boolean }
+export interface AccountProfile { id: string; email: string; display_name: string | null; theme: 'dark' | 'light' }
 export interface DatabaseInfo { database_type: string; database_name: string; connection_status: string; table_count: number }
 export interface ColumnInfo { name: string; data_type: string; nullable: boolean; is_primary_key: boolean; default: string | null; foreign_key: string | null }
 export interface ForeignKeyInfo { source_table: string; source_column: string; referenced_table: string; referenced_column: string }
