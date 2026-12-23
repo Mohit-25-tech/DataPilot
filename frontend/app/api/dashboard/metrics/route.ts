@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { authenticatedSession } from '@/lib/supabase/server'
 
 export const runtime = 'nodejs'
 
@@ -41,6 +42,7 @@ export function parseMetrics(source: string) {
 }
 
 export async function GET() {
+  if (!await authenticatedSession()) return NextResponse.json({ detail: { message: 'Authentication required.' } }, { status: 401 })
   const base = process.env.BACKEND_URL || 'http://127.0.0.1:8000'
   try {
     const response = await fetch(`${base.replace(/\/$/, '')}/metrics`, {

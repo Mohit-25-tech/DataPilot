@@ -1,4 +1,4 @@
-import type { AgentResponse, DatabaseHealth, MetricsSummary, SchemaResponse, TablesResponse, EvaluationSummary } from './types'
+import type { AccountProfile, AgentResponse, DatabaseHealth, MetricsSummary, SchemaResponse, TablesResponse, EvaluationSummary } from './types'
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string) { super(message) }
@@ -16,7 +16,13 @@ async function request<T>(path: string, options: RequestInit = {}, timeoutMs = 1
       if (path.endsWith('/agent/ask') && data?.agent && typeof data?.status === 'string') return data as T
       const detail = data?.detail
       const code = typeof detail?.code === 'string' ? detail.code : undefined
-      const message = typeof detail?.message === 'string' ? detail.message : response.status === 503 ? 'Backend service is unavailable.' : `Request failed (${response.status}).`
+      const message = typeof detail?.message === 'string'
+        ? detail.message
+        : typeof detail === 'string'
+          ? detail
+          : response.status === 503
+            ? 'Backend service is unavailable.'
+            : `Request failed (${response.status}).`
       throw new ApiError(message, response.status, code)
     }
     return data as T
@@ -33,6 +39,8 @@ async function request<T>(path: string, options: RequestInit = {}, timeoutMs = 1
 
 export const api = {
   health: (signal?: AbortSignal) => request<{ status: string }>('/api/backend/health', { signal }),
+  account: (signal?: AbortSignal) => request<AccountProfile>('/api/backend/api/v1/account/me', { signal }),
+  updateTheme: (theme: 'dark' | 'light') => request<{ theme: 'dark' | 'light' }>('/api/backend/api/v1/account/preferences', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ theme }) }),
   databaseHealth: (signal?: AbortSignal) => request<DatabaseHealth>('/api/backend/api/v1/database/health', { signal }),
   tables: (signal?: AbortSignal) => request<TablesResponse>('/api/backend/api/v1/database/tables', { signal }),
   schema: (signal?: AbortSignal) => request<SchemaResponse>('/api/backend/api/v1/database/schema', { signal }),

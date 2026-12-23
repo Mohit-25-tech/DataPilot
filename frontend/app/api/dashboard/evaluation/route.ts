@@ -1,9 +1,11 @@
 import { readFile, stat } from 'node:fs/promises'
 import { NextResponse } from 'next/server'
+import { authenticatedSession } from '@/lib/supabase/server'
 
 export const runtime = 'nodejs'
 
 export async function GET() {
+  if (!await authenticatedSession()) return NextResponse.json({ detail: { message: 'Authentication required.' } }, { status: 401 })
   const path = process.env.EVALUATION_REPORT_PATH
   if (!path) return NextResponse.json({ detail: { message: 'No evaluation report configured.' } }, { status: 404 })
   try {
