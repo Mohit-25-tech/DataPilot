@@ -2,35 +2,324 @@
 
 import { useEffect, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Activity, Database, LockKeyhole, Moon, Server, Sun, UserCheck } from 'lucide-react'
-import { api } from '@/lib/api'
+import {
+  Activity,
+  Check,
+  Database,
+  LockKeyhole,
+  Moon,
+  Server,
+  SlidersHorizontal,
+  Sun,
+  UserCheck,
+} from 'lucide-react'
 import { useActiveConnection } from '@/components/providers'
-import type { AccountProfile } from '@/lib/types'
+import { PageHeader } from '@/components/shared/page-header'
+import { StatusBadge } from '@/components/shared/status-badge'
 import { Badge } from '@/components/ui/badge'
+import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { toast } from '@/components/ui/sonner'
+import { api } from '@/lib/api'
+import type { AccountProfile } from '@/lib/types'
+import { cn } from '@/lib/utils'
+
+type ChartPref = 'auto' | 'kpi' | 'bar' | 'line' | 'pie' | 'scatter' | 'table'
 
 export function Settings() {
   const queryClient = useQueryClient()
   const { activeConnectionId } = useActiveConnection()
   const backend = useQuery({ queryKey: ['health'], queryFn: ({ signal }) => api.health(signal) })
-  const database = useQuery({ queryKey: ['database-health', activeConnectionId], queryFn: ({ signal }) => api.databaseHealth(signal, activeConnectionId) })
-  const account = useQuery({ queryKey: ['account'], queryFn: ({ signal }) => api.account(signal), retry: false })
-  const connections = useQuery({ queryKey: ['connections'], queryFn: ({ signal }) => api.connections(signal), retry: false })
+  const database = useQuery({
+    queryKey: ['database-health', activeConnectionId],
+    queryFn: ({ signal }) => api.databaseHealth(signal, activeConnectionId),
+  })
+  const account = useQuery({
+    queryKey: ['account'],
+    queryFn: ({ signal }) => api.account(signal),
+    retry: false,
+  })
+  const connections = useQuery({
+    queryKey: ['connections'],
+    queryFn: ({ signal }) => api.connections(signal),
+    retry: false,
+  })
   const [theme, setTheme] = useState<'dark' | 'light'>('dark')
-  const [prefNotice, setPrefNotice] = useState('')
-  useEffect(() => { const id = window.setTimeout(() => setTheme(document.documentElement.classList.contains('light') ? 'light' : 'dark'), 0); return () => window.clearTimeout(id) }, [])
+  const [prefNotice, setPrefNotice] = useState<{ kind: 'success' | 'error'; text: string } | null>(null)
+  const [savingPref, setSavingPref] = useState(false)
+
+  useEffect(() => {
+    const id = window.setTimeout(
+      () => setTheme(document.documentElement.classList.contains('light') ? 'light' : 'dark'),
+      0,
+    )
+    return () => window.clearTimeout(id)
+  }, [])
+
   function changeTheme(value: 'dark' | 'light') {
     setTheme(value)
     window.dispatchEvent(new CustomEvent('datapilot-theme', { detail: value }))
-    void api.updateTheme(value).then(updated => {
-      queryClient.setQueryData<AccountProfile>(['account'], current => current ? { ...current, theme: updated.theme } : current)
-    }).catch(() => undefined)
+    void api
+      .updateTheme(value)
+      .then(updated => {
+        queryClient.setQueryData<AccountProfile>(['account'], current =>
+          current ? { ...current, theme: updated.theme } : current,
+        )
+        toast.success(`Switched to ${value} theme`)
+      })
+      .catch(() => {
+        toast.warning(`Applied ${value} theme locally; profile sync unavailable`)
+      })
   }
-  function saveWorkspacePref(patch: { preferred_connection_id?: string; default_chart_type?: 'auto' | 'kpi' | 'bar' | 'line' | 'pie' | 'scatter' | 'table' }) {
-    setPrefNotice('')
-    void api.updatePreferences(patch).then(updated => {
-      queryClient.setQueryData<AccountProfile>(['account'], current => current ? { ...current, ...updated } : current)
-      setPrefNotice('Preferences saved to your account.')
-    }).catch(() => setPrefNotice('Could not save preferences right now.'))
+
+  function saveWorkspacePref(patch: {
+    preferred_connection_id?: string
+    default_chart_type?: ChartPref
+  }) {
+    setPrefNotice(null)
+    setSavingPref(true)
+    void api
+      .updatePreferences(patch)
+      .then(updated => {
+        queryClient.setQueryData<AccountProfile>(['account'], current =>
+          current ? { ...current, ...updated } : current,
+        )
+        setPrefNotice({ kind: 'success', text: 'Preferences saved to your account.' })
+        toast.success('Preferences saved')
+      })
+      .catch(() => {
+        setPrefNotice({ kind: 'error', text: 'Could not save preferences right now.' })
+        toast.error('Could not save preferences right now')
+      })
+      .finally(() => setSavingPref(false))
   }
-  return <div><div className="eyebrow mb-3">WORKSPACE SETTINGS</div><h1 className="page-title">Make it yours.</h1><p className="page-subtitle">Connection status, account preferences, and display settings. Security and provider credentials stay on the server.</p><div className="mt-8 grid gap-5 xl:grid-cols-2"><section className="panel p-6"><div className="flex items-center gap-2"><Server size={17} className="text-primary" /><h2 className="text-sm font-semibold">Connections</h2></div><div className="mt-6 space-y-4"><div className="flex items-center justify-between rounded-lg border border-border p-4"><div className="flex items-center gap-3"><Activity size={16} className="text-primary" /><div><div className="text-xs font-semibold">DataPilot API</div><p className="mt-1 text-[11px] text-muted-foreground">Same-origin server proxy</p></div></div><Badge className={backend.isSuccess ? 'text-emerald-300' : 'text-amber-300'}>{backend.isPending ? 'Checking' : backend.isSuccess ? 'Connected' : 'Unavailable'}</Badge></div><div className="flex items-center justify-between rounded-lg border border-border p-4"><div className="flex items-center gap-3"><Database size={16} className="text-primary" /><div><div className="text-xs font-semibold">Analytics database</div><p className="mt-1 text-[11px] text-muted-foreground">{database.data?.database_type || 'Connection status'}</p></div></div><Badge className={database.data?.available ? 'text-emerald-300' : 'text-amber-300'}>{database.isPending ? 'Checking' : database.data?.available ? 'Connected' : 'Unavailable'}</Badge></div><div className="flex items-center justify-between rounded-lg border border-border p-4"><div className="flex items-center gap-3"><UserCheck size={16} className="text-primary" /><div><div className="text-xs font-semibold">Account storage</div><p className="mt-1 text-[11px] text-muted-foreground">{account.data?.email || 'Profile and preference persistence'}</p></div></div><Badge className={account.isSuccess ? 'text-emerald-300' : 'text-amber-300'}>{account.isPending ? 'Checking' : account.isSuccess ? 'Connected' : 'Unavailable'}</Badge></div></div></section><section className="panel p-6"><div className="flex items-center gap-2"><Sun size={17} className="text-primary" /><h2 className="text-sm font-semibold">Appearance</h2></div><p className="mt-2 text-xs leading-5 text-muted-foreground">Your theme preference is saved to your account when available, with a local browser fallback.</p><div className="mt-6 grid grid-cols-2 gap-3">{[{ value: 'dark' as const, icon: Moon, label: 'Dark' }, { value: 'light' as const, icon: Sun, label: 'Light' }].map(option => <button key={option.value} onClick={() => changeTheme(option.value)} aria-pressed={theme === option.value} className={`flex items-center gap-3 rounded-xl border p-4 text-left text-xs font-semibold ${theme === option.value ? 'border-primary bg-primary/10 text-primary' : 'border-border hover:bg-secondary'}`}><option.icon size={17} />{option.label}</button>)}</div></section><section className="panel p-6"><div className="flex items-center gap-2"><LockKeyhole size={17} className="text-primary" /><h2 className="text-sm font-semibold">Provider configuration</h2></div><p className="mt-3 text-xs leading-6 text-muted-foreground">Gemini, OpenAI, and Groq are supported by the backend. The frontend does not read provider keys or reveal which credentials are configured. Model routing and SQL access policy are managed through server-side environment settings.</p><div className="mt-5 flex flex-wrap gap-2">{['Gemini', 'OpenAI', 'Groq'].map(name => <Badge key={name}>{name} supported</Badge>)}</div></section><section className="panel p-6"><h2 className="text-sm font-semibold">Workspace defaults</h2><p className="mt-2 text-xs leading-5 text-muted-foreground">Persisted to your private Supabase profile. Deleted connections automatically fall back to Chinook Demo.</p><div className="mt-5 grid gap-4 sm:grid-cols-2"><label className="block text-xs font-semibold">Preferred database<select aria-label="Preferred database" value={account.data?.preferred_connection_id || 'demo'} onChange={e => saveWorkspacePref({ preferred_connection_id: e.target.value })} className="mt-2 h-10 w-full rounded-lg border border-border bg-background px-3 text-xs outline-none focus:border-primary">{(connections.data || [{ id: 'demo', name: 'Chinook Demo' }]).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label><label className="block text-xs font-semibold">Default chart type<select aria-label="Default chart type" value={account.data?.default_chart_type || 'auto'} onChange={e => saveWorkspacePref({ default_chart_type: e.target.value as 'auto' | 'kpi' | 'bar' | 'line' | 'pie' | 'scatter' | 'table' })} className="mt-2 h-10 w-full rounded-lg border border-border bg-background px-3 text-xs outline-none focus:border-primary">{['auto', 'table', 'kpi', 'bar', 'line', 'pie', 'scatter'].map(v => <option key={v} value={v}>{v}</option>)}</select></label></div>{prefNotice && <p role="status" className="mt-3 text-xs text-emerald-300">{prefNotice}</p>}<div className="mt-5 rounded-lg border border-primary/20 bg-primary/5 p-4 text-xs text-muted-foreground">Database permissions and execution limits cannot be changed from this interface.</div></section></div></div>
+
+  const availableConnections = connections.data?.length
+    ? connections.data
+    : [{ id: 'demo', name: 'Chinook Demo' }]
+
+  return (
+    <div className="max-w-3xl space-y-5">
+      <PageHeader
+        title="Settings"
+        description="Appearance, workspace defaults, and service health. Keys and SQL policies stay server-side."
+      />
+
+      <section className="overflow-hidden rounded-lg border border-border bg-card">
+        <div className="flex items-center gap-2 border-b border-border bg-surface-2 px-4 py-3">
+          <UserCheck className="h-4 w-4 text-primary" aria-hidden="true" />
+          <h2 className="text-sm font-semibold text-foreground">Account & service health</h2>
+        </div>
+        <div className="divide-y divide-border">
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+            <div className="flex min-w-0 items-center gap-3">
+              <Activity className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-foreground">DataPilot API</div>
+                <p className="text-[11px] text-muted-foreground">Same-origin server proxy</p>
+              </div>
+            </div>
+            <StatusBadge
+              status={backend.isPending ? 'pending' : backend.isSuccess ? 'connected' : 'unavailable'}
+              label={backend.isPending ? 'Checking' : backend.isSuccess ? 'Connected' : 'Unavailable'}
+            />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+            <div className="flex min-w-0 items-center gap-3">
+              <Database className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-foreground">Analytics database</div>
+                <p className="text-[11px] text-muted-foreground">
+                  {database.data?.database_type ? `Dialect: ${database.data.database_type}` : 'Connection status'}
+                </p>
+              </div>
+            </div>
+            <StatusBadge
+              status={database.isPending ? 'pending' : database.data?.available ? 'connected' : 'unavailable'}
+              label={database.isPending ? 'Checking' : database.data?.available ? 'Connected' : 'Unavailable'}
+            />
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+            <div className="flex min-w-0 items-center gap-3">
+              <Server className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-foreground">Account storage</div>
+                <p className="truncate text-[11px] text-muted-foreground">
+                  {account.data?.email || 'Profile and preference persistence'}
+                </p>
+              </div>
+            </div>
+            <StatusBadge
+              status={account.isPending ? 'pending' : account.isSuccess ? 'connected' : 'unavailable'}
+              label={account.isPending ? 'Checking' : account.isSuccess ? 'Connected' : 'Unavailable'}
+            />
+          </div>
+        </div>
+      </section>
+
+      <section className="overflow-hidden rounded-lg border border-border bg-card">
+        <div className="flex items-center gap-2 border-b border-border bg-surface-2 px-4 py-3">
+          <Sun className="h-4 w-4 text-primary" aria-hidden="true" />
+          <h2 className="text-sm font-semibold text-foreground">Appearance</h2>
+        </div>
+        <div className="p-4">
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            Your theme preference syncs to your Supabase profile when available, with a local browser fallback.
+          </p>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+            {[
+              {
+                value: 'dark' as const,
+                icon: Moon,
+                label: 'Dark',
+                note: 'Graphite & emerald surface',
+                swatchBg: 'bg-[#090B0C]',
+                swatchCard: 'bg-[#111518] border-[#262E35]',
+                swatchAccent: 'bg-[#34D399]',
+              },
+              {
+                value: 'light' as const,
+                icon: Sun,
+                label: 'Light',
+                note: 'Crisp high-contrast surface',
+                swatchBg: 'bg-[#F8FAFB]',
+                swatchCard: 'bg-[#FFFFFF] border-[#E4E7EC]',
+                swatchAccent: 'bg-[#067647]',
+              },
+            ].map(option => {
+              const selected = theme === option.value
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  onClick={() => changeTheme(option.value)}
+                  aria-pressed={selected}
+                  className={cn(
+                    'flex items-center gap-3.5 rounded-lg border p-3.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
+                    selected
+                      ? 'border-primary bg-primary/10'
+                      : 'border-border bg-card hover:border-border-strong hover:bg-surface-2/60',
+                  )}
+                >
+                  <div
+                    aria-hidden="true"
+                    className={cn(
+                      'flex h-11 w-14 shrink-0 flex-col justify-between rounded-md border border-border p-1.5',
+                      option.swatchBg,
+                    )}
+                  >
+                    <div className={cn('h-2 w-6 rounded-sm', option.swatchAccent)} />
+                    <div className={cn('h-3.5 w-full rounded-sm border', option.swatchCard)} />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                      <option.icon className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                      {option.label}
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-muted-foreground">{option.note}</p>
+                  </div>
+                  {selected && (
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground">
+                      <Check className="h-3 w-3" aria-hidden="true" />
+                    </span>
+                  )}
+                </button>
+              )
+            })}
+          </div>
+        </div>
+      </section>
+
+      <section className="overflow-hidden rounded-lg border border-border bg-card">
+        <div className="flex items-center gap-2 border-b border-border bg-surface-2 px-4 py-3">
+          <SlidersHorizontal className="h-4 w-4 text-primary" aria-hidden="true" />
+          <h2 className="text-sm font-semibold text-foreground">Workspace defaults</h2>
+        </div>
+        <div className="space-y-4 p-4">
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            Saved to your private Supabase profile. Deleted connections automatically fall back to Chinook Demo.
+          </p>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="pref-database">Preferred database</Label>
+              <Select
+                value={account.data?.preferred_connection_id || 'demo'}
+                disabled={savingPref}
+                onValueChange={value => saveWorkspacePref({ preferred_connection_id: value })}
+              >
+                <SelectTrigger id="pref-database" aria-label="Preferred database">
+                  <SelectValue placeholder="Select database" />
+                </SelectTrigger>
+                <SelectContent>
+                  {availableConnections.map(c => (
+                    <SelectItem key={c.id} value={c.id}>
+                      {c.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="pref-chart">Default chart type</Label>
+              <Select
+                value={account.data?.default_chart_type || 'auto'}
+                disabled={savingPref}
+                onValueChange={value => saveWorkspacePref({ default_chart_type: value as ChartPref })}
+              >
+                <SelectTrigger id="pref-chart" aria-label="Default chart type">
+                  <SelectValue placeholder="Select chart type" />
+                </SelectTrigger>
+                <SelectContent>
+                  {(['auto', 'table', 'kpi', 'bar', 'line', 'pie', 'scatter'] as const).map(v => (
+                    <SelectItem key={v} value={v}>
+                      <span className="capitalize">{v}</span>
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          {prefNotice && (
+            <p
+              role="status"
+              className={cn(
+                'text-xs font-medium',
+                prefNotice.kind === 'success' ? 'text-success' : 'text-destructive',
+              )}
+            >
+              {prefNotice.text}
+            </p>
+          )}
+          <div className="rounded-md border border-border bg-surface-2/60 px-3.5 py-2.5 text-[11px] text-muted-foreground">
+            Database permissions, table allowlists, and SQL execution limits cannot be modified from this interface.
+          </div>
+        </div>
+      </section>
+
+      <section className="overflow-hidden rounded-lg border border-border bg-card">
+        <div className="flex items-center gap-2 border-b border-border bg-surface-2 px-4 py-3">
+          <LockKeyhole className="h-4 w-4 text-primary" aria-hidden="true" />
+          <h2 className="text-sm font-semibold text-foreground">Provider & security policy</h2>
+        </div>
+        <div className="space-y-3 p-4">
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            Gemini, OpenAI, and Groq are supported by the backend router. The frontend never reads provider API keys or reveals which credentials are configured. Model routing and SQL guardrails are managed exclusively through server-side environment settings.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {['Gemini', 'OpenAI', 'Groq'].map(name => (
+              <Badge key={name} variant="outline">
+                {name} supported
+              </Badge>
+            ))}
+          </div>
+        </div>
+      </section>
+    </div>
+  )
 }
