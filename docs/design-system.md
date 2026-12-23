@@ -128,6 +128,6 @@ External design references ([reactbits.dev](https://reactbits.dev/), [21st.dev](
 - **13B.1 — UI/UX Research & Design System Proposal:** Complete ([ui-ux-redesign-plan.md](file:///C:/Users/MOHIT/OneDrive/Desktop/personal_pro/mcp-project/docs/ui-ux-redesign-plan.md)).
 - **13B.2 — Design Foundations & Reusable UI Primitives:** Complete (tokens, Geist fonts, 13 new + 3 refined `ui/` primitives, 9 `shared/` domain components, `chart-theme.ts`, unit tests, updated docs).
 - **13B.3 — Public Landing & Auth Pages:** Complete (sticky hairline nav + mobile Sheet, `BlurText`, `DotGrid`, `SpotlightCard`, interactive `ProductPreview`, asymmetric bento features, 7-stage pipeline, security matrix, footer with repo link, split-screen auth with password visibility toggle, verified across 6 viewports & dark/light screenshots).
-- **13B.4 — App Shell, Overview & AI Workspace:** Pending.
+- **13B.4 — App Shell, Overview & AI Workspace:** Complete (compact 240/64px collapsible rail sidebar with persisted state & collapsed tooltips, mobile Radix `Sheet`, 56px topbar with `⌘K` CommandPalette, styled DB `Select`, Account menu, compact Overview with `KpiStrip` / schema table / persistent-vs-session recent activity / schema-aware quick analysis, flagship AI Workspace with collapsible 360px Execution Details rail + mobile `Sheet`, upgraded `QueryResults` using `SqlCodeBlock` & `ChartTooltip`, `Save visualization` dialog, and actionable error banners).
 - **13B.5 — Personal Workspace & Data Pages:** Pending.
 - **13B.6 — Operations, Polish & Final QA:** Pending.
