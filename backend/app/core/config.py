@@ -1,6 +1,7 @@
 """Backend settings loaded from environment variables."""
 
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -128,6 +129,9 @@ class Settings(BaseSettings):
     )
     agent_allow_external_results: bool = Field(
         default=False, validation_alias="AGENT_ALLOW_EXTERNAL_RESULTS"
+    )
+    agent_mcp_transport: Literal["inprocess", "stdio"] = Field(
+        default="inprocess", validation_alias="AGENT_MCP_TRANSPORT"
     )
     observability_enabled: bool = Field(
         default=True, validation_alias="OBSERVABILITY_ENABLED"

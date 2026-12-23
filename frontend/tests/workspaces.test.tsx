@@ -121,6 +121,29 @@ it('loads query history, saves a query, and deletes an entry', async () => {
   await waitFor(() => expect(mocks.deleteHistoryItem).toHaveBeenCalledWith('h-1'))
 })
 
+it('does not save failed or unvalidated SQL when saving from query history', async () => {
+  const { QueryClient, QueryClientProvider } = await import('@tanstack/react-query')
+  const fresh = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 0 } } })
+  mocks.history.mockResolvedValue({
+    items: [{
+      ...HISTORY_ITEM,
+      id: 'h-fail',
+      status: 'rejected',
+      sql_text: 'DELETE FROM Customer',
+      error_category: 'FORBIDDEN_OPERATION',
+    }],
+    total: 1, limit: 15, offset: 0,
+  })
+  render(<QueryClientProvider client={fresh}><QueryHistory /></QueryClientProvider>)
+  expect(await screen.findByText('DELETE FROM Customer')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(mocks.createSavedQuery).toHaveBeenCalledWith(expect.objectContaining({
+    question: 'How many customers?',
+    sql_text: null,
+    connection_id: 'demo',
+  })))
+})
+
 it('executes and saves visualizations from saved queries', async () => {
   render(<Providers><SavedQueries /></Providers>)
   expect(await screen.findByText('Customer Count')).toBeInTheDocument()

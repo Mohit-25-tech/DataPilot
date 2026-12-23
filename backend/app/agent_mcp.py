@@ -36,38 +36,52 @@ class AgentToolError(Exception):
 
 
 class AgentMCPClient:
-    """Start a fixed local server and validate every discovered tool call."""
+    """Connect to DataPilot's MCP server via in-process ContextVar or stdio."""
 
     def __init__(
         self,
         *,
         connection_id: str | None = None,
         owner_id: str | None = None,
+        transport: str | None = None,
     ) -> None:
         self._client: Client | None = None
         self._schemas: dict[str, dict[str, Any]] = {}
         self.discovered_names: tuple[str, ...] = ()
         self._connection_id = connection_id
         self._owner_id = owner_id
+        self._transport = transport or settings.agent_mcp_transport
+        self._scope_cm: Any = None
 
     async def __aenter__(self) -> "AgentMCPClient":
-        environment = os.environ.copy()
-        inject_environment(environment)
-        # Pass only opaque identifiers — never raw database passwords or DSNs.
-        if self._connection_id and self._connection_id != "demo":
-            environment["DATAPILOT_CONNECTION_ID"] = self._connection_id
-            if self._owner_id:
-                environment["DATAPILOT_OWNER_ID"] = self._owner_id
+        if self._transport == "inprocess":
+            from app.mcp_server import server
+
+            self._scope_cm = server.connection_scope(
+                self._connection_id, self._owner_id
+            )
+            self._scope_cm.__enter__()
+            client = Client(
+                server.mcp, read_timeout_seconds=settings.agent_timeout_seconds
+            )
         else:
-            environment.pop("DATAPILOT_CONNECTION_ID", None)
-            environment.pop("DATAPILOT_OWNER_ID", None)
-        params = StdioServerParameters(
-            command=sys.executable,
-            args=["-m", "app.mcp_server"],
-            cwd=BACKEND_DIR,
-            env=environment,
-        )
-        client = Client(params, read_timeout_seconds=settings.agent_timeout_seconds)
+            environment = os.environ.copy()
+            inject_environment(environment)
+            # Pass only opaque identifiers — never raw database passwords or DSNs.
+            if self._connection_id and self._connection_id != "demo":
+                environment["DATAPILOT_CONNECTION_ID"] = self._connection_id
+                if self._owner_id:
+                    environment["DATAPILOT_OWNER_ID"] = self._owner_id
+            else:
+                environment.pop("DATAPILOT_CONNECTION_ID", None)
+                environment.pop("DATAPILOT_OWNER_ID", None)
+            params = StdioServerParameters(
+                command=sys.executable,
+                args=["-m", "app.mcp_server"],
+                cwd=BACKEND_DIR,
+                env=environment,
+            )
+            client = Client(params, read_timeout_seconds=settings.agent_timeout_seconds)
         try:
             await client.__aenter__()
             tools = (await client.list_tools()).tools
@@ -85,6 +99,9 @@ class AgentMCPClient:
             return self
         except Exception:
             await client.__aexit__(None, None, None)
+            if self._scope_cm is not None:
+                self._scope_cm.__exit__(None, None, None)
+                self._scope_cm = None
             raise
 
     async def __aexit__(
@@ -93,9 +110,14 @@ class AgentMCPClient:
         exc: BaseException | None,
         tb: TracebackType | None,
     ) -> None:
-        if self._client is not None:
-            await self._client.__aexit__(exc_type, exc, tb)
-            self._client = None
+        try:
+            if self._client is not None:
+                await self._client.__aexit__(exc_type, exc, tb)
+                self._client = None
+        finally:
+            if self._scope_cm is not None:
+                self._scope_cm.__exit__(exc_type, exc, tb)
+                self._scope_cm = None
 
     async def call(self, name: str, arguments: dict[str, Any] | None = None) -> dict:
         if name not in AGENT_TOOLS or name not in self._schemas or self._client is None:

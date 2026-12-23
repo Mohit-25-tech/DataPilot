@@ -1,6 +1,6 @@
 'use client'
 
-import { useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ArrowRight, BookmarkPlus, CheckCircle2, Clock3, Command, CornerDownLeft, RotateCcw, Send, ShieldCheck, Sparkles, Square, WandSparkles } from 'lucide-react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError } from '@/lib/api'
@@ -30,8 +30,15 @@ export function Workspace() {
   const [question, setQuestion] = useState('')
   const [error, setError] = useState('')
   const [saveNotice, setSaveNotice] = useState('')
+  const [elapsedSeconds, setElapsedSeconds] = useState(0)
   const [lastQuestion, setLastQuestion] = useState('')
   const abortRef = useRef<AbortController | null>(null)
+  useEffect(() => {
+    const preset = new URLSearchParams(window.location.search).get('q')
+    if (!preset) return
+    const id = window.setTimeout(() => setQuestion(preset.slice(0, 2000)), 0)
+    return () => window.clearTimeout(id)
+  }, [])
   const mutation = useMutation({
     mutationFn: ({ text, signal }: { text: string; signal: AbortSignal }) => (
       activeConnectionId === 'demo' ? api.ask(text, signal) : api.ask(text, signal, activeConnectionId)
@@ -39,6 +46,13 @@ export function Workspace() {
     onSuccess: response => { add(response); setError(''); setSaveNotice(''); void queryClient.invalidateQueries({ queryKey: ['workspace-history'] }) },
     onError: err => { if (err instanceof DOMException && err.name === 'AbortError') return; setError(err instanceof ApiError ? err.message : 'The request could not be completed.') },
   })
+  useEffect(() => {
+    if (!mutation.isPending) return
+    const started = Date.now()
+    const reset = window.setTimeout(() => setElapsedSeconds(0), 0)
+    const id = window.setInterval(() => setElapsedSeconds(Math.floor((Date.now() - started) / 1000)), 1000)
+    return () => { window.clearTimeout(reset); window.clearInterval(id) }
+  }, [mutation.isPending])
   const saveQueryMutation = useMutation({
     mutationFn: (item: AgentResponse) => api.createSavedQuery({
       title: item.question.slice(0, 80),
@@ -70,7 +84,7 @@ export function Workspace() {
           <div className="min-h-[260px] max-h-[680px] space-y-6 overflow-y-auto p-6 scrollbar-thin" aria-live="polite">
             {!history.length && !mutation.isPending && <div className="flex min-h-[230px] flex-col items-center justify-center text-center"><div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-primary/20 bg-primary/10 text-primary"><Sparkles size={23} /></div><h3 className="text-lg font-semibold tracking-tight">Start with a question</h3><p className="mt-2 max-w-sm text-sm leading-6 text-muted-foreground">Ask about customers, sales, artists, tracks, or any approved part of your connected database.</p></div>}
             {history.slice().reverse().map(item => <div key={item.request_id} className="space-y-4"><div className="ml-auto max-w-[88%] rounded-2xl rounded-tr-sm bg-secondary px-4 py-3 text-sm leading-6">{item.question}</div><div className="max-w-[96%] rounded-2xl rounded-tl-sm border border-border bg-background/40 px-5 py-4"><div className="mb-3 flex items-center gap-2"><div className="brand-mark !h-6 !w-6 !rounded-md"><Sparkles size={12} /></div><span className="text-xs font-semibold">DataPilot</span><StatusBadge response={item} /></div><p className="whitespace-pre-wrap text-sm leading-7">{item.answer}</p>{item.validation && !item.validation.allowed && <p className="mt-3 text-xs text-rose-300">SQL blocked by policy: {item.validation.violations.map(v => v.code).join(', ')}</p>}<div className="mt-3 flex items-center gap-3 text-[11px] text-muted-foreground"><span>{formatNumber(item.metrics.total_latency_ms)} ms</span><span>·</span><span>{item.agent.tool_call_count} tool calls</span>{item.metrics.fallback_count > 0 && <><span>·</span><span>{item.metrics.fallback_count} fallback{item.metrics.fallback_count === 1 ? '' : 's'}</span></>}</div></div></div>)}
-            {mutation.isPending && <div className="flex items-center gap-3 rounded-xl border border-border bg-background/40 p-4 text-sm text-muted-foreground"><div className="h-4 w-4 animate-spin rounded-full border-2 border-primary/30 border-t-primary" /><span>Waiting for the agent response. This request may take up to 90 seconds.</span></div>}
+            {mutation.isPending && <div className="flex items-center gap-3 rounded-xl border border-border bg-background/40 p-4 text-sm text-muted-foreground"><div className="h-4 w-4 animate-spin rounded-full border-2 border-primary/30 border-t-primary" /><span>Waiting for the agent response{elapsedSeconds > 0 ? ` (${elapsedSeconds}s)` : '…'}</span></div>}
           </div>
           <div className="border-t border-border p-4"><form onSubmit={submit}><label htmlFor="analytics-question" className="sr-only">Ask an analytics question</label><div className="rounded-xl border border-border bg-background/45 p-3 focus-within:border-primary/60"><textarea id="analytics-question" value={question} onChange={event => setQuestion(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send() } }} placeholder="Ask a question about your data..." maxLength={2000} rows={3} className="w-full resize-none border-0 bg-transparent px-2 py-1 text-sm outline-none placeholder:text-muted-foreground" /><div className="flex items-center justify-between gap-2 pt-2"><span className="hidden sm:flex items-center gap-1 text-[11px] text-muted-foreground"><CornerDownLeft size={12} /> Enter to send · Shift+Enter for a new line</span>{mutation.isPending ? <Button size="sm" variant="outline" type="button" onClick={() => abortRef.current?.abort()}><Square size={12} /> Cancel</Button> : <Button size="sm" disabled={!question.trim()} type="submit"><Send size={13} /> Ask DataPilot</Button>}</div></div></form>{error && <div role="alert" className="mt-3 flex items-center justify-between rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-300"><span>{error}</span><button onClick={() => send(lastQuestion)} className="flex items-center gap-1 font-semibold"><RotateCcw size={12} /> Retry</button></div>}</div>
         </section>

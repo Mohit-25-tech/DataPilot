@@ -68,7 +68,8 @@ export function QueryHistory() {
     mutationFn: (item: QueryHistoryItem) => api.createSavedQuery({
       title: item.question.slice(0, 80),
       question: item.question,
-      sql_text: item.sql_text,
+      // Never persist failed or unvalidated SQL as executable saved SQL.
+      sql_text: item.status === 'completed' ? item.sql_text : null,
       connection_id: item.connection_id || 'demo',
     }),
     onSuccess: async () => {
