@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import Link from 'next/link'
 import {
   Activity,
@@ -46,6 +46,13 @@ export function Inspector() {
   const [selected, setSelected] = useState<string | null>(null)
   const [expandedSteps, setExpandedSteps] = useState<Record<string, boolean>>({})
 
+  useEffect(() => {
+    const req = new URLSearchParams(window.location.search).get('req')
+    if (!req) return
+    const id = window.setTimeout(() => setSelected(req), 0)
+    return () => window.clearTimeout(id)
+  }, [])
+
   const response = history.find(item => item.request_id === selected) || history[0]
   const trace = response?.agent.trace || []
   const maxStepMs = Math.max(1, ...trace.map(step => Math.max(0, step.duration_ms || 0)))
@@ -86,7 +93,7 @@ export function Inspector() {
         />
       ) : (
         <div className="grid gap-5 xl:grid-cols-[270px_minmax(0,1fr)]">
-          <aside className="h-fit min-w-0 overflow-hidden rounded-lg border border-border bg-card">
+          <aside className="h-fit min-w-0 overflow-hidden rounded-lg border border-border bg-card xl:sticky xl:top-[calc(var(--topbar-height)+20px)] xl:max-h-[calc(100vh-var(--topbar-height)-48px)] xl:overflow-y-auto scrollbar-thin">
             <div className="flex items-center justify-between border-b border-border bg-surface-2 px-3.5 py-2.5">
               <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                 Session requests
@@ -119,7 +126,9 @@ export function Inspector() {
                         className="absolute inset-y-0 left-0 w-0.5 bg-primary"
                       />
                     )}
-                    <div className="truncate text-xs font-medium text-foreground">{item.question}</div>
+                    <div className="truncate text-xs font-medium text-foreground" title={item.question}>
+                      {item.question}
+                    </div>
                     <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
                       <span className="capitalize">{item.status.replaceAll('_', ' ')}</span>
                       <span className="font-mono tabular-nums">
@@ -322,7 +331,7 @@ export function Inspector() {
               <div className="border-b border-border bg-surface-2 px-4 py-3">
                 <h2 className="text-sm font-semibold text-foreground">Provider routing</h2>
                 <p className="mt-0.5 text-[11px] text-muted-foreground">
-                  Ordered LLM attempts reported for this request, including fallback reasons and token counts.
+                  Ordered LLM attempts reported for this request. Provider durations overlap with parent agent nodes and should not be summed with node timings.
                 </p>
               </div>
               {response.metrics.provider_attempts.length ? (
