@@ -24,6 +24,9 @@ from app.sql_validator import SqlValidator
 
 logger = logging.getLogger(__name__)
 
+# IEEE-754 float64 / JS Number.MAX_SAFE_INTEGER exact integer boundary.
+_MAX_SAFE_FLOAT_INT = (1 << 53) - 1
+
 
 class GuardrailRejected(Exception):
     def __init__(self, validation: ValidationResult) -> None:
@@ -66,7 +69,13 @@ def _json_value(value: object) -> object:
     if isinstance(value, (date, datetime, time)):
         return value.isoformat()
     if isinstance(value, Decimal):
-        return str(value)
+        if not value.is_finite() or abs(value) > _MAX_SAFE_FLOAT_INT:
+            return str(value)
+        try:
+            num = float(value)
+        except (OverflowError, ValueError):
+            return str(value)
+        return num if math.isfinite(num) else str(value)
     if isinstance(value, float) and not math.isfinite(value):
         raise ExecutionFailure(
             "RESULT_TYPE_UNSUPPORTED", "Result contains a non-finite number"
