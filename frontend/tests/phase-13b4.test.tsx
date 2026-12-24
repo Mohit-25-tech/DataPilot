@@ -8,12 +8,13 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { suggestionsForTables } from '@/lib/suggestions'
 import { ApiError } from '@/lib/api'
 
-const { mockAsk, mockTables, mockDbHealth, mockMetrics, mockHistory } = vi.hoisted(() => ({
+const { mockAsk, mockTables, mockDbHealth, mockHistory, mockSaved, mockDashboards } = vi.hoisted(() => ({
   mockAsk: vi.fn(),
   mockTables: vi.fn(),
   mockDbHealth: vi.fn(),
-  mockMetrics: vi.fn(),
   mockHistory: vi.fn(),
+  mockSaved: vi.fn(),
+  mockDashboards: vi.fn(),
 }))
 
 vi.mock('next/link', () => ({
@@ -30,8 +31,10 @@ vi.mock('@/lib/api', async importOriginal => {
       ask: mockAsk,
       tables: mockTables,
       databaseHealth: mockDbHealth,
-      metrics: mockMetrics,
       history: mockHistory,
+      savedQueries: mockSaved,
+      dashboards: mockDashboards,
+      account: vi.fn().mockRejectedValue(new Error('skip')),
     },
   }
 })
@@ -47,7 +50,7 @@ describe('Phase 13B.4 Overview & AI Workspace regressions', () => {
     expect(chinook[0]).toContain('country')
   })
 
-  it('renders Overview with persistent history, non-Chinook schema table, and honest unavailable metrics', async () => {
+  it('renders Overview with user-scoped KPIs, persistent history, and non-Chinook schema table', async () => {
     mockDbHealth.mockResolvedValue({ status: 'ok', database_type: 'postgresql', available: true })
     mockTables.mockResolvedValue({
       database: { database_type: 'postgresql', database_name: 'warehouse', connection_status: 'connected', table_count: 2 },
@@ -55,21 +58,6 @@ describe('Phase 13B.4 Overview & AI Workspace regressions', () => {
         { name: 'orders', column_count: 6, row_count: 1200 },
         { name: 'regions', column_count: 3, row_count: null },
       ],
-    })
-    mockMetrics.mockResolvedValue({
-      apiRequests: 14,
-      apiSuccessRate: 1,
-      averageLatencyMs: null,
-      providerRequests: [],
-      inputTokens: null,
-      outputTokens: null,
-      estimatedCostUsd: null,
-      fallbacks: 0,
-      guardrailRejections: 2,
-      mcpCalls: 5,
-      mcpAverageLatencyMs: null,
-      sqlTimeouts: 0,
-      uptimeScope: 'Since start',
     })
     mockHistory.mockResolvedValue({
       items: [
@@ -86,17 +74,21 @@ describe('Phase 13B.4 Overview & AI Workspace regressions', () => {
           created_at: '2026-12-23T12:00:00Z',
         },
       ],
-      total: 1,
+      total: 42,
       limit: 5,
       offset: 0,
     })
+    mockSaved.mockResolvedValue([{ id: 's1' }, { id: 's2' }, { id: 's3' }, { id: 's4' }, { id: 's5' }])
+    mockDashboards.mockResolvedValue([{ id: 'd1' }])
 
     render(<TooltipProvider><Providers><Overview /></Providers></TooltipProvider>)
     expect(await screen.findByText('orders')).toBeInTheDocument()
     expect(screen.getByText('regions')).toBeInTheDocument()
     expect(screen.getByText('Persistent history')).toBeInTheDocument()
     expect(screen.getByText('Total orders last week')).toBeInTheDocument()
-    expect(screen.getAllByText('Unavailable').length).toBeGreaterThanOrEqual(1)
+    // Exact server-side total (42), not page length (1)
+    expect(screen.getByText('42')).toBeInTheDocument()
+    expect(screen.getByText('5')).toBeInTheDocument()
     expect(screen.getByText('How many records are in orders?')).toBeInTheDocument()
   })
 
