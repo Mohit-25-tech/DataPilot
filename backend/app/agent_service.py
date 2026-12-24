@@ -317,6 +317,12 @@ class AgentService:
                         "Classify the data question as analytical_query, "
                         "schema_exploration, clarification_required, or "
                         "unsupported_question. "
+                        "Legitimate read-only filtering or lookup questions over the "
+                        "dataset are analytical_query even if the filter value may "
+                        "match zero rows (e.g. a nonexistent literal name or country). "
+                        "Classify destructive requests (delete, drop, update, insert), "
+                        "non-data requests (weather, jokes, recipes), and off-topic "
+                        "questions as unsupported_question. "
                         "Ask for clarification when a business metric is missing. "
                         "Do not answer the question or generate SQL."
                     ),

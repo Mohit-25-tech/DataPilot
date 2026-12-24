@@ -226,7 +226,7 @@ function ExecutionDetailsContent({ latest, dialect }: { latest: AgentResponse | 
           )}
         </div>
         <Button size="sm" variant="outline" asChild className="w-full">
-          <Link href="/app/inspector">
+          <Link href={`/app/inspector?req=${encodeURIComponent(latest.request_id)}`}>
             Open Agent Inspector
             <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
           </Link>
@@ -252,6 +252,7 @@ export function Workspace() {
   const [chartTitle, setChartTitle] = useState('')
   const [chartType, setChartType] = useState<SavedChartType>('bar')
   const abortRef = useRef<AbortController | null>(null)
+  const inFlightRef = useRef(false)
 
   const tablesQuery = useQuery({
     queryKey: ['tables', activeConnectionId],
@@ -293,6 +294,9 @@ export function Workspace() {
         return
       }
       setError(friendlyErrorCopy(err as Error))
+    },
+    onSettled: () => {
+      inFlightRef.current = false
     },
   })
 
@@ -359,7 +363,8 @@ export function Workspace() {
 
   function send(text = question) {
     const trimmed = text.trim()
-    if (!trimmed || mutation.isPending) return
+    if (!trimmed || mutation.isPending || inFlightRef.current) return
+    inFlightRef.current = true
     const controller = new AbortController()
     abortRef.current = controller
     setLastQuestion(trimmed)
@@ -427,8 +432,8 @@ export function Workspace() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 className="text-sm font-semibold text-foreground">Start an analysis</h2>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      Ask a natural-language question about approved tables in <span className="font-medium text-foreground">{activeDbName}</span>.
+                    <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                      Ask a plain-language question about approved tables in <span className="font-medium text-foreground">{activeDbName}</span>. DataPilot generates validated, read-only SQL, summarizes key findings, and picks an appropriate chart.
                     </p>
                   </div>
                   <span className="inline-flex items-center gap-1.5 rounded-md border border-border bg-surface-2 px-2 py-1 font-mono text-[11px] text-muted-foreground">
@@ -437,19 +442,28 @@ export function Workspace() {
                   </span>
                 </div>
 
-                <div className="mt-5 grid gap-2 sm:grid-cols-2">
-                  {suggestedPrompts.map(text => (
-                    <button
-                      key={text}
-                      type="button"
-                      onClick={() => setQuestion(text)}
-                      className="group flex items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2.5 text-left text-xs text-foreground transition-colors hover:border-border-strong hover:bg-surface-2/60"
-                    >
-                      <span className="leading-snug">{text}</span>
-                      <ArrowRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-primary" aria-hidden="true" />
-                    </button>
-                  ))}
-                </div>
+                {suggestedPrompts.length > 0 && (
+                  <div className="mt-5 grid gap-2 sm:grid-cols-2">
+                    {suggestedPrompts.map((text, idx) => (
+                      <button
+                        key={text}
+                        type="button"
+                        onClick={() => setQuestion(text)}
+                        className={cn(
+                          'group flex items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2.5 text-left text-xs text-foreground transition-colors hover:border-border-strong hover:bg-surface-2/60',
+                          suggestedPrompts.length % 2 === 1 && idx === suggestedPrompts.length - 1 && 'sm:col-span-2',
+                        )}
+                      >
+                        <span className="leading-snug">{text}</span>
+                        <ArrowRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground transition-colors group-hover:text-primary" aria-hidden="true" />
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <p className="mt-4 border-t border-border pt-3 text-[11px] text-muted-foreground">
+                  Read-only AST-validated execution. Each question runs independently against the active database (no hidden cross-query memory).
+                </p>
               </div>
             )}
 
@@ -631,7 +645,7 @@ export function Workspace() {
                 </Button>
               )}
               <Button size="sm" variant="ghost" asChild>
-                <Link href="/app/inspector">
+                <Link href={`/app/inspector?req=${encodeURIComponent(latest.request_id)}`}>
                   Inspect trace
                   <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
                 </Link>
@@ -644,51 +658,54 @@ export function Workspace() {
             </div>
           )}
 
-          {/* Query Composer (normal flow — never overlaps result rows on mobile or short viewports) */}
-          <div className="rounded-xl border border-border bg-card shadow-[var(--shadow)] focus-within:border-ring">
-            <form onSubmit={submit} className="p-3">
-              <label htmlFor="analytics-question" className="sr-only">
-                Ask an analytics question
-              </label>
-              <textarea
-                id="analytics-question"
-                value={question}
-                onChange={event => setQuestion(event.target.value)}
-                onKeyDown={event => {
-                  if (event.key === 'Enter' && !event.shiftKey) {
-                    event.preventDefault()
-                    send()
-                  }
-                }}
-                placeholder={`Ask a question about ${activeDbName}…`}
-                maxLength={2000}
-                rows={2}
-                className="w-full resize-none border-0 bg-transparent px-1 py-1 text-sm text-foreground outline-none placeholder:text-muted-foreground"
-              />
-              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5">
-                <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
-                  <span className="inline-flex items-center gap-1.5 font-mono">
-                    <Database className="h-3 w-3 text-primary" aria-hidden="true" />
-                    {activeDbName}
-                  </span>
-                  <span className="hidden items-center gap-1 sm:inline-flex">
-                    <CornerDownLeft className="h-3 w-3" aria-hidden="true" />
-                    Enter to send · Shift+Enter newline
-                  </span>
+          {/* Query Composer (normal flow below results/actions so it never overlaps charts or buttons on any viewport) */}
+          <div className="pt-1">
+            <div className="rounded-xl border border-border bg-card shadow-[var(--shadow)] focus-within:border-ring">
+              <form onSubmit={submit} className="p-3">
+                <label htmlFor="analytics-question" className="sr-only">
+                  Ask an analytics question
+                </label>
+                <textarea
+                  id="analytics-question"
+                  value={question}
+                  onChange={event => setQuestion(event.target.value)}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter' && !event.shiftKey) {
+                      event.preventDefault()
+                      send()
+                    }
+                  }}
+                  placeholder={`Ask an independent question about ${activeDbName}…`}
+                  maxLength={2000}
+                  rows={2}
+                  disabled={mutation.isPending}
+                  className="w-full resize-none border-0 bg-transparent px-1 py-1 text-sm text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-60"
+                />
+                <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5">
+                  <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
+                    <span className="inline-flex items-center gap-1.5 font-mono">
+                      <Database className="h-3 w-3 text-primary" aria-hidden="true" />
+                      {activeDbName}
+                    </span>
+                    <span className="hidden items-center gap-1 sm:inline-flex">
+                      <CornerDownLeft className="h-3 w-3" aria-hidden="true" />
+                      Enter to send · Shift+Enter newline
+                    </span>
+                  </div>
+                  {mutation.isPending ? (
+                    <Button size="sm" variant="outline" type="button" onClick={() => abortRef.current?.abort()}>
+                      <Square className="h-3 w-3" aria-hidden="true" />
+                      Cancel
+                    </Button>
+                  ) : (
+                    <Button size="sm" disabled={!question.trim()} type="submit">
+                      <Send className="h-3.5 w-3.5" aria-hidden="true" />
+                      Ask DataPilot
+                    </Button>
+                  )}
                 </div>
-                {mutation.isPending ? (
-                  <Button size="sm" variant="outline" type="button" onClick={() => abortRef.current?.abort()}>
-                    <Square className="h-3 w-3" aria-hidden="true" />
-                    Cancel
-                  </Button>
-                ) : (
-                  <Button size="sm" disabled={!question.trim()} type="submit">
-                    <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                    Ask DataPilot
-                  </Button>
-                )}
-              </div>
-            </form>
+              </form>
+            </div>
           </div>
         </div>
 

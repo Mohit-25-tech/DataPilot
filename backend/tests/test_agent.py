@@ -475,3 +475,24 @@ def test_actual_mcp_client_protocol(database, monkeypatch):
     asyncio.run(check())
     with sqlite3.connect(path) as connection:
         assert connection.execute("SELECT COUNT(*) FROM Customer").fetchone() == (3,)
+
+
+def test_intent_prompt_allows_zero_row_filters_and_handles_empty_result(database):
+    _path, engine = database
+    model = FakeModel()
+    client = FakeClient(
+        engine,
+        sql="SELECT Country FROM Customer WHERE Country = 'NonexistentCountry123'",
+    )
+    result = ask(
+        client,
+        model=model,
+        question="Show customers where the country equals 'NonexistentCountry123'.",
+    )
+    assert result.status == "completed"
+    assert result.result is not None
+    assert result.result.rows == []
+    assert result.analysis is not None
+    assert result.analysis.pattern == "empty"
+    assert "zero rows" in model.prompts[0].system_instruction
+    assert "destructive requests" in model.prompts[0].system_instruction
