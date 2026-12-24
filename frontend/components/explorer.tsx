@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowRight, Columns3, Database, KeyRound, Search, Workflow } from 'lucide-react'
 import { api } from '@/lib/api'
@@ -154,6 +154,13 @@ export function Explorer() {
   })
   const [search, setSearch] = useState('')
   const [selected, setSelected] = useState('')
+
+  useEffect(() => {
+    const target = new URLSearchParams(window.location.search).get('table')
+    if (!target) return
+    const id = window.setTimeout(() => setSelected(target), 0)
+    return () => window.clearTimeout(id)
+  }, [])
 
   const tables = useMemo(
     () =>
