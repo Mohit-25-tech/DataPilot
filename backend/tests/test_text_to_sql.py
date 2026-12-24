@@ -157,3 +157,26 @@ def test_malformed_provider_output_is_propagated_without_raw_response():
     with pytest.raises(GenerationFailure) as caught:
         asyncio.run(service.generate(QueryGenerationRequest(question="Count?")))
     assert caught.value.category == "malformed_output"
+
+
+def test_prompt_guides_ranking_measures_and_forbids_select_star():
+    engine = memory_engine()
+    with engine.begin() as connection:
+        connection.execute(
+            text("CREATE TABLE track_item (id INTEGER PRIMARY KEY, duration INT)")
+        )
+    provider = FakeProvider(
+        ModelDraft(
+            status="generated",
+            sql="SELECT id, duration FROM track_item ORDER BY duration DESC LIMIT 5",
+            explanation="Top 5 by duration",
+        )
+    )
+    service = TextToSqlService(
+        lambda: SchemaService(engine).schema(), provider, approved_policy
+    )
+    asyncio.run(service.generate(QueryGenerationRequest(question="Five longest items")))
+    instruction = provider.prompt.system_instruction
+    assert "numeric measure column" in instruction
+    assert "Never use SELECT *" in instruction
+    assert "Milliseconds" not in instruction
