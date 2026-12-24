@@ -285,3 +285,23 @@ def test_null_mixed_types_and_synthesis_latency():
         "Top categories", "SELECT category, metric FROM t", large
     )
     assert perf.synthesis_latency_ms < 100
+
+
+def test_single_row_multi_kpi_and_plural_table_noun():
+    multi = analyze_query_result(
+        "What is total revenue and order count?",
+        "SELECT SUM(total_usd) AS total_revenue, COUNT(*) AS total_orders FROM orders",
+        _rows(["total_revenue", "total_orders"], [[46435.0, 260]]),
+    )
+    assert multi.pattern == "scalar"
+    assert len(multi.kpis) == 2
+    assert "46,435" in multi.answer
+    assert "260" in multi.answer
+
+    plural_tbl = analyze_query_result(
+        "How many repeat orders are there?",
+        "SELECT COUNT(*) AS cnt FROM orders",
+        _rows(["cnt"], [[40]]),
+    )
+    assert "orderses" not in plural_tbl.answer
+    assert "40 orders" in plural_tbl.answer

@@ -92,6 +92,7 @@ POSTGRES_DEFAULT_FUNCTIONS = frozenset(
         "SUBSTR",
         "SUBSTRING",
         "SUM",
+        "TIMESTAMP_TRUNC",
         "TO_CHAR",
         "TO_DATE",
         "TO_TIMESTAMP",

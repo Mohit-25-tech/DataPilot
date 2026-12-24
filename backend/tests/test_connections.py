@@ -742,3 +742,59 @@ def test_inprocess_mcp_concurrent_user_isolation():
         assert server._request_connection_var.get() is None
 
     asyncio.run(run())
+
+
+def test_pg_validator_allows_date_trunc_and_compound_boolean_predicates():
+    from sqlglot import exp
+
+    from app.sql_validator import _is_safe_date_unit
+
+    schema = _pg_schema()
+    policy = postgres_policy_for_schema(
+        schema, allowed_schemas=("public",), allowed_tables=("orders",), config=settings
+    )
+    validator = SqlValidator(schema, policy)
+    assert validator.validate(
+        "SELECT DATE_TRUNC('month', id::text::timestamp) FROM orders "
+        "WHERE customer = 'a' AND total > 10 OR total < 0"
+    ).allowed
+    assert validator.validate(
+        "SELECT EXTRACT(MONTH FROM id::text::timestamp) FROM orders"
+    ).allowed
+    assert not validator.validate("SELECT pg_sleep(5)").allowed
+    assert not validator.validate(
+        "SELECT DATE_TRUNC('bogus_unit', id::text::timestamp) FROM orders"
+    ).allowed
+    assert not validator.validate(
+        "SELECT DATE_TRUNC('epoch', id::text::timestamp) FROM orders"
+    ).allowed
+    assert not validator.validate(
+        "SELECT EXTRACT(EPOCH FROM id::text::timestamp) FROM orders"
+    ).allowed
+
+    # Ensure Anonymous("AND"/"OR") and Xor cannot bypass function allowlisting.
+    anon_and = exp.Anonymous(this="AND", expressions=[exp.Literal.number(1)])
+    anon_or = exp.Anonymous(this="OR", expressions=[exp.Literal.number(1)])
+    xor_node = exp.Xor(this=exp.true(), expression=exp.false())
+    assert not isinstance(anon_and, (exp.And, exp.Or))
+    assert not isinstance(anon_or, (exp.And, exp.Or))
+    assert not isinstance(xor_node, (exp.And, exp.Or))
+    assert "AND" not in policy.supported_functions
+    assert "OR" not in policy.supported_functions
+
+    # Ensure _is_safe_date_unit rejects Var outside the unit/this slot.
+    standalone_var = exp.Var(this="MONTH")
+    assert not _is_safe_date_unit(standalone_var)
+    wrong_arg = exp.TimestampTrunc(
+        this=exp.Column(this=exp.to_identifier("created_at")),
+        unit=exp.Var(this="MONTH"),
+        zone=exp.Var(this="DAY"),
+    )
+    assert _is_safe_date_unit(wrong_arg.args["unit"])
+    assert not _is_safe_date_unit(wrong_arg.args["zone"])
+    extract_wrong_slot = exp.Extract(
+        this=exp.Var(this="MONTH"),
+        expression=exp.Var(this="DAY"),
+    )
+    assert _is_safe_date_unit(extract_wrong_slot.args["this"])
+    assert not _is_safe_date_unit(extract_wrong_slot.args["expression"])

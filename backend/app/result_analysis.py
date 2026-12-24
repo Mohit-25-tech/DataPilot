@@ -181,9 +181,11 @@ def _pluralize(noun: str, count: float | int) -> str:
         return word
     if word in _IRREGULAR_PLURALS:
         return _IRREGULAR_PLURALS[word]
+    if word.endswith("s"):
+        return word
     if word.endswith("y") and len(word) > 1 and word[-2] not in "aeiou":
         return word[:-1] + "ies"
-    if word.endswith(("s", "x", "z", "ch", "sh")):
+    if word.endswith(("x", "z", "ch", "sh")):
         return word + "es"
     return word + "s"
 
@@ -488,10 +490,14 @@ def _analyze_scalar(
             answer = f"There {verb} {formatted} {noun_word} in the database."
     elif meta.outer_agg == "sum":
         scope = "for the matching records" if meta.has_where else "in the database"
-        answer = f"The total {col.label.lower()} {scope} is {formatted}."
+        lbl = col.label.lower()
+        prefix = "" if lbl.startswith(("total ", "sum ")) else "total "
+        answer = f"The {prefix}{lbl} {scope} is {formatted}."
     elif meta.outer_agg == "avg":
         scope = "for the matching records" if meta.has_where else "in the database"
-        answer = f"The average {col.label.lower()} {scope} is {formatted}."
+        lbl = col.label.lower()
+        prefix = "" if lbl.startswith(("average ", "avg ")) else "average "
+        answer = f"The {prefix}{lbl} {scope} is {formatted}."
     else:
         answer = f"The {col.label.lower()} is {formatted}."
 
@@ -1056,6 +1062,62 @@ def analyze_query_result(
 
     if len(rows.rows) == 1 and len(rows.columns) == 1:
         return _finish(_analyze_scalar(question, rows, profiles[0], meta))
+
+    # Single-row multi-KPI summary (e.g., SELECT SUM(total), COUNT(*) FROM orders)
+    if (
+        len(rows.rows) == 1
+        and len(profiles) >= 2
+        and all(c.is_numeric and not c.is_id and not c.is_year_int for c in profiles)
+    ):
+        row = rows.rows[0]
+        parts: list[str] = []
+        kpis: list[AnalyticalKpi] = []
+        for col in profiles[:4]:
+            raw = row[col.index]
+            if raw is None or not _is_number(raw):
+                continue
+            num = float(raw)
+            formatted = _format_value(raw, col.unit_kind)
+            parts.append(f"{col.label.lower()} is {formatted}")
+            kpis.append(
+                AnalyticalKpi(
+                    label=col.label,
+                    value=int(num)
+                    if num.is_integer() and abs(num) < 1e15
+                    else round(num, 4),
+                    unit=_format_unit_tag(col.unit_kind),
+                    detail="Matching query filter"
+                    if meta.has_where
+                    else "Database-wide result",
+                )
+            )
+        if parts:
+            answer = (
+                "The " + ", ".join(parts[:-1]) + " and " + parts[-1] + "."
+                if len(parts) > 1
+                else f"The {parts[0]}."
+            )
+            return _finish(
+                AnalyticalSummary(
+                    pattern="scalar",
+                    answer=answer,
+                    insights=[
+                        AnalyticalInsight(
+                            type="scalar",
+                            label="Summary metrics",
+                            description=answer,
+                        )
+                    ],
+                    kpis=kpis,
+                    recommended_chart=ChartRecommendation(
+                        type="table",
+                        reason="Multiple scalar metrics displayed as summary KPIs.",
+                        compatible_types=["table"],
+                    ),
+                    warnings=_completeness_warnings(rows, meta),
+                    synthesis_latency_ms=0.0,
+                )
+            )
 
     # Candidate columns excluding identifiers
     measure_cols = [
