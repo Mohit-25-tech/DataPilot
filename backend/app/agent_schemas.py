@@ -24,6 +24,65 @@ AgentStatus = Literal[
     "timeout",
     "budget_exceeded",
 ]
+InsightType = Literal[
+    "scalar",
+    "ranking",
+    "distribution",
+    "trend",
+    "comparison",
+    "summary",
+    "tie",
+    "completeness",
+]
+RecommendedChartType = Literal[
+    "kpi",
+    "bar",
+    "horizontal_bar",
+    "line",
+    "pie",
+    "scatter",
+    "table",
+]
+ResultPattern = Literal[
+    "empty",
+    "scalar",
+    "ranked",
+    "grouped",
+    "time_series",
+    "detail_table",
+    "ambiguous",
+]
+
+
+class AnalyticalInsight(BaseModel):
+    type: InsightType
+    label: str = Field(max_length=80)
+    description: str = Field(max_length=500)
+
+
+class AnalyticalKpi(BaseModel):
+    label: str = Field(max_length=80)
+    value: int | float | str
+    unit: str | None = Field(default=None, max_length=24)
+    detail: str | None = Field(default=None, max_length=160)
+
+
+class ChartRecommendation(BaseModel):
+    type: RecommendedChartType
+    x_key: str | None = None
+    y_key: str | None = None
+    reason: str | None = Field(default=None, max_length=240)
+    compatible_types: list[RecommendedChartType] = Field(default_factory=list)
+
+
+class AnalyticalSummary(BaseModel):
+    pattern: ResultPattern
+    answer: str = Field(min_length=1, max_length=2000)
+    insights: list[AnalyticalInsight] = Field(default_factory=list, max_length=8)
+    kpis: list[AnalyticalKpi] = Field(default_factory=list, max_length=4)
+    recommended_chart: ChartRecommendation
+    warnings: list[str] = Field(default_factory=list, max_length=6)
+    synthesis_latency_ms: float = Field(ge=0)
 
 
 class AgentAskRequest(QueryGenerationRequest):
@@ -74,5 +133,6 @@ class AgentResponse(BaseModel):
     sql: str | None
     validation: ValidationResult | None
     result: QueryRows | None
+    analysis: AnalyticalSummary | None = None
     agent: AgentMetadata
     metrics: AgentMetrics

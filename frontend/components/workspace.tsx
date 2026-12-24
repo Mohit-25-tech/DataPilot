@@ -4,12 +4,14 @@ import Link from 'next/link'
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  AlertTriangle,
   ArrowRight,
   ArrowUpRight,
   BarChart3,
   BookmarkPlus,
   CornerDownLeft,
   Database,
+  Lightbulb,
   Loader2,
   PanelRightClose,
   PanelRightOpen,
@@ -40,9 +42,15 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { toast } from '@/components/ui/sonner'
+import { formatCellValue } from '@/lib/formatters'
 import { CHINOOK_SUGGESTIONS, suggestionsForTables } from '@/lib/suggestions'
-import type { AgentResponse, SavedChartType } from '@/lib/types'
+import type { AgentResponse, RecommendedChartType, SavedChartType } from '@/lib/types'
 import { cn, formatNumber } from '@/lib/utils'
+
+function toSavedChartType(recommended?: RecommendedChartType | null): SavedChartType {
+  if (!recommended || recommended === 'horizontal_bar') return 'bar'
+  return recommended
+}
 
 export { CHINOOK_SUGGESTIONS as suggestions }
 
@@ -250,6 +258,13 @@ export function Workspace() {
     queryFn: ({ signal }) => api.tables(signal, activeConnectionId),
     retry: false,
   })
+  const accountQuery = useQuery({
+    queryKey: ['account'],
+    queryFn: ({ signal }) => api.account(signal),
+    retry: false,
+    staleTime: 60_000,
+  })
+  const preferredChart = accountQuery.data?.default_chart_type || 'auto'
   const activeDbName =
     tablesQuery.data?.database.database_name || (activeConnectionId === 'demo' ? 'Chinook Demo' : 'Connected database')
   const activeDialect = tablesQuery.data?.database.database_type?.toLowerCase()
@@ -475,6 +490,70 @@ export function Workspace() {
 
                     <p className="whitespace-pre-wrap text-sm leading-relaxed text-foreground">{item.answer}</p>
 
+                    {item.status === 'completed' &&
+                      item.analysis &&
+                      item.analysis.pattern !== 'scalar' &&
+                      item.analysis.kpis.length > 0 && (
+                        <div
+                          className={cn(
+                            'grid gap-px overflow-hidden rounded-md border border-border bg-border',
+                            item.analysis.kpis.length === 1
+                              ? 'grid-cols-1 sm:max-w-xs'
+                              : item.analysis.kpis.length === 2
+                                ? 'grid-cols-2'
+                                : 'grid-cols-2 sm:grid-cols-3',
+                          )}
+                        >
+                          {item.analysis.kpis.map(kpi => (
+                            <div key={kpi.label} className="bg-surface-2/60 px-3 py-2">
+                              <div className="truncate text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                                {kpi.label}
+                              </div>
+                              <div className="mt-0.5 truncate font-mono text-sm font-semibold text-foreground tabular-nums">
+                                {formatCellValue(kpi.value, kpi.label, kpi.unit)}
+                              </div>
+                              {kpi.detail && (
+                                <div className="truncate text-[11px] text-muted-foreground">{kpi.detail}</div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                    {item.status === 'completed' &&
+                      item.analysis &&
+                      item.analysis.pattern !== 'scalar' &&
+                      item.analysis.insights.length > 0 && (
+                      <div className="space-y-1.5 border-t border-border pt-2.5">
+                        <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                          <Lightbulb className="h-3 w-3 text-primary" aria-hidden="true" />
+                          Key insights
+                        </div>
+                        <ul className="space-y-1 text-xs leading-relaxed text-muted-foreground">
+                          {item.analysis.insights.map((insight, idx) => (
+                            <li key={`${insight.label}-${idx}`} className="flex items-baseline gap-1.5">
+                              <span aria-hidden="true" className="text-primary">•</span>
+                              <span>
+                                <strong className="font-medium text-foreground">{insight.label}:</strong>{' '}
+                                {insight.description}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {item.status === 'completed' && item.analysis && item.analysis.warnings.length > 0 && (
+                      <div className="flex items-start gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-[11px] text-warning">
+                        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <div className="space-y-0.5">
+                          {item.analysis.warnings.map((warning, idx) => (
+                            <p key={idx}>{warning}</p>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
                     {item.validation && !item.validation.allowed && (
                       <p role="alert" className="rounded-md border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive">
                         SQL blocked by policy: {item.validation.violations.map(v => v.code).join(', ')}
@@ -515,7 +594,11 @@ export function Workspace() {
                   Showing results from the previous completed query:
                 </p>
               )}
-              <QueryResults response={latest} />
+              <QueryResults
+                key={latest.request_id}
+                response={latest}
+                preferredChart={preferredChart}
+              />
             </div>
           )}
 
@@ -539,7 +622,7 @@ export function Workspace() {
                   variant="outline"
                   onClick={() => {
                     setChartTitle(latest.question.slice(0, 80))
-                    setChartType('bar')
+                    setChartType(toSavedChartType(latest.analysis?.recommended_chart.type))
                     setChartDialogOpen(true)
                   }}
                 >

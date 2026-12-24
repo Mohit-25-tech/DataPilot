@@ -1,28 +1,119 @@
-import type { QueryRows } from './types'
+import { isIdentifierColumn, isNonAdditiveColumn, isYearColumn } from './formatters'
+import type { ChartRecommendation, QueryRows, RecommendedChartType } from './types'
 
-export type ChartKind = 'kpi' | 'bar' | 'line' | 'pie' | 'scatter' | 'table'
+export type ChartKind = RecommendedChartType
 
 const isNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
-const isDate = (value: unknown) => typeof value === 'string' && /^\d{4}-\d{2}(-\d{2})?/.test(value) && !Number.isNaN(Date.parse(value))
-
-export function compatibleCharts(result: QueryRows, question = ''): ChartKind[] {
-  const { columns, rows } = result
-  if (!rows.length || !columns.length) return ['table']
-  if (rows.length === 1 && columns.length === 1) return ['kpi', 'table']
-  if (columns.length < 2) return ['table']
-  const first = rows.map(row => row[0]).filter(value => value != null)
-  const second = rows.map(row => row[1]).filter(value => value != null)
-  if (!first.length || !second.length) return ['table']
-  if (first.every(isDate) && second.every(isNumber)) return ['line', 'bar', 'table']
-  if (first.every(isNumber) && second.every(isNumber)) return ['scatter', 'line', 'table']
-  if (first.every(value => typeof value === 'string' || isNumber(value)) && second.every(isNumber)) {
-    const pie = rows.length <= 8 && second.every(value => isNumber(value) && value >= 0) && second.some(value => isNumber(value) && value > 0)
-    const options: ChartKind[] = ['bar']
-    if (pie) options.push('pie')
-    options.push('table')
-    if (pie && /share|distribution|breakdown|proportion/i.test(question)) return ['pie', 'bar', 'table']
-    return options
+const isTemporal = (value: unknown, colName = ''): boolean => {
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    return (
+      /^\d{4}-(0[1-9]|1[0-2])(-(0[1-9]|[12]\d|3[01]))?(?:[T ].*)?$/.test(trimmed) ||
+      /^\d{4}-Q[1-4]$/i.test(trimmed)
+    )
   }
+  return isNumber(value) && isYearColumn(colName) && Number.isInteger(value) && value >= 1900 && value <= 2100
+}
+
+function hasDuplicateLabels(rows: QueryRows['rows'], colIndex: number): boolean {
+  const seen = new Set<string>()
+  for (const row of rows) {
+    const val = row[colIndex]
+    if (val == null) continue
+    const key = String(val)
+    if (seen.has(key)) return true
+    seen.add(key)
+  }
+  return false
+}
+
+export function resolveChartAxes(
+  result: QueryRows,
+  recommendation?: ChartRecommendation | null,
+): { xIndex: number; yIndex: number; xName: string; yName: string } {
+  const cols = result.columns
+  const recX = recommendation?.x_key ? cols.indexOf(recommendation.x_key) : -1
+  const recY = recommendation?.y_key ? cols.indexOf(recommendation.y_key) : -1
+  if (recX >= 0 && recY >= 0 && recX !== recY) {
+    return { xIndex: recX, yIndex: recY, xName: cols[recX], yName: cols[recY] }
+  }
+  if (cols.length >= 2) {
+    return { xIndex: 0, yIndex: 1, xName: cols[0], yName: cols[1] }
+  }
+  return { xIndex: 0, yIndex: 0, xName: cols[0] || 'Category', yName: cols[0] || 'Value' }
+}
+
+export function compatibleCharts(
+  result: QueryRows,
+  question = '',
+  recommendation?: ChartRecommendation | null,
+): ChartKind[] {
+  const { columns, rows, truncated } = result
+  if (!rows.length || !columns.length) return ['table']
+
+  if (rows.length === 1 && columns.length === 1) {
+    const val = rows[0][0]
+    return isNumber(val) ? ['kpi', 'table'] : ['table']
+  }
+
+  if (columns.length < 2) return ['table']
+
+  const { xIndex, yIndex, xName, yName } = resolveChartAxes(result, recommendation)
+  const first = rows.map(row => row[xIndex]).filter(value => value != null)
+  const second = rows.map(row => row[yIndex]).filter(value => value != null)
+  if (!first.length || !second.length) return ['table']
+
+  // Never plot identifier columns as numeric measures
+  if (isIdentifierColumn(yName) || !second.every(isNumber)) return ['table']
+
+  const duplicateX = hasDuplicateLabels(rows, xIndex)
+
+  if (first.every(val => isTemporal(val, xName))) {
+    if (duplicateX) return ['table']
+    return ['line', 'bar', 'table']
+  }
+
+  if (first.every(isNumber) && !isIdentifierColumn(xName) && !isYearColumn(xName)) {
+    return ['scatter', 'line', 'table']
+  }
+
+  if (first.every(value => typeof value === 'string' || isNumber(value))) {
+    if (duplicateX) return ['table']
+
+    const backendAllowsPie =
+      !recommendation?.compatible_types?.length ||
+      recommendation.compatible_types.includes('pie')
+
+    const pieAllowed =
+      backendAllowsPie &&
+      !truncated &&
+      !isNonAdditiveColumn(yName) &&
+      rows.length >= 2 &&
+      rows.length <= 8 &&
+      second.every(value => isNumber(value) && value >= 0) &&
+      second.some(value => isNumber(value) && value > 0)
+
+    const ranked =
+      recommendation?.type === 'horizontal_bar' ||
+      /top|most|highest|lowest|longest|shortest|rank|largest|smallest/i.test(question)
+
+    const isShare = /share|distribution|breakdown|proportion|percentage|split/i.test(question)
+
+    let ordered: ChartKind[]
+    if (pieAllowed && (isShare || recommendation?.type === 'pie')) {
+      ordered = ['pie', 'bar', 'horizontal_bar', 'table']
+    } else if (recommendation?.type === 'table') {
+      ordered = ['table', 'horizontal_bar', 'bar']
+    } else if (ranked && rows.length >= 3) {
+      ordered = ['horizontal_bar', 'bar', ...(pieAllowed ? (['pie'] as ChartKind[]) : []), 'table']
+    } else {
+      ordered = ['bar', ...(pieAllowed ? (['pie'] as ChartKind[]) : []), 'horizontal_bar', 'table']
+    }
+
+    // Deduplicate while preserving order
+    return Array.from(new Set(ordered))
+  }
+
   return ['table']
 }
 
@@ -33,5 +124,7 @@ function safeCell(value: unknown) {
 }
 
 export function toCsv(result: QueryRows) {
-  return [result.columns.map(safeCell), ...result.rows.map(row => row.map(safeCell))].map(row => row.join(',')).join('\r\n')
+  return [result.columns.map(safeCell), ...result.rows.map(row => row.map(safeCell))]
+    .map(row => row.join(','))
+    .join('\r\n')
 }

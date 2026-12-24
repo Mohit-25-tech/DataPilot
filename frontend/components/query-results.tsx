@@ -23,8 +23,16 @@ import { SqlCodeBlock } from '@/components/shared/sql-code-block'
 import { StatusBadge } from '@/components/shared/status-badge'
 import { Button } from '@/components/ui/button'
 import { CHART_GRID_STROKE, CHART_SERIES_VARS, CHART_TICK_STYLE } from '@/lib/chart-theme'
-import { compatibleCharts, toCsv, type ChartKind } from '@/lib/charts'
-import type { AgentResponse, QueryRows } from '@/lib/types'
+import { compatibleCharts, resolveChartAxes, toCsv, type ChartKind } from '@/lib/charts'
+import {
+  chartKindLabel,
+  formatCellValue,
+  formatChartTick,
+  humanizeColumnLabel,
+  isIdentifierColumn,
+  isYearColumn,
+} from '@/lib/formatters'
+import type { AgentResponse, ChartRecommendation, QueryRows } from '@/lib/types'
 import { cn, formatNumber } from '@/lib/utils'
 
 export function SqlBlock({ sql, dialect }: { sql: string; dialect?: string }) {
@@ -38,7 +46,8 @@ export function ResultsTable({ result }: { result: QueryRows }) {
 
   const numericColumns = useMemo(
     () =>
-      result.columns.map((_col, colIndex) => {
+      result.columns.map((col, colIndex) => {
+        if (isIdentifierColumn(col) || isYearColumn(col)) return false
         const nonNull = result.rows.map(row => row[colIndex]).filter(value => value != null)
         return nonNull.length > 0 && nonNull.every(value => typeof value === 'number')
       }),
@@ -52,8 +61,13 @@ export function ResultsTable({ result }: { result: QueryRows }) {
           <thead>
             <tr>
               {result.columns.map((column, index) => (
-                <th key={`${column}-${index}`} scope="col" className={cn(numericColumns[index] && 'text-right')}>
-                  {column}
+                <th
+                  key={`${column}-${index}`}
+                  scope="col"
+                  title={column}
+                  className={cn(numericColumns[index] && 'text-right')}
+                >
+                  {humanizeColumnLabel(column)}
                 </th>
               ))}
             </tr>
@@ -61,24 +75,25 @@ export function ResultsTable({ result }: { result: QueryRows }) {
           <tbody>
             {result.rows.slice(start, start + pageSize).map((row, rowIndex) => (
               <tr key={start + rowIndex}>
-                {row.map((value, cellIndex) => (
-                  <td
-                    key={cellIndex}
-                    title={value == null ? 'NULL' : String(value)}
-                    className={cn(
-                      'text-[13px]',
-                      numericColumns[cellIndex] && 'text-right font-mono tabular-nums',
-                    )}
-                  >
-                    {value == null ? (
-                      <span className="italic text-muted-foreground">NULL</span>
-                    ) : typeof value === 'number' ? (
-                      formatNumber(value, Number.isInteger(value) ? 0 : 2)
-                    ) : (
-                      String(value)
-                    )}
-                  </td>
-                ))}
+                {row.map((value, cellIndex) => {
+                  const colName = result.columns[cellIndex] || ''
+                  return (
+                    <td
+                      key={cellIndex}
+                      title={value == null ? 'NULL' : String(value)}
+                      className={cn(
+                        'text-[13px]',
+                        numericColumns[cellIndex] && 'text-right font-mono tabular-nums',
+                      )}
+                    >
+                      {value == null ? (
+                        <span className="italic text-muted-foreground">NULL</span>
+                      ) : (
+                        formatCellValue(value, colName)
+                      )}
+                    </td>
+                  )
+                })}
               </tr>
             ))}
           </tbody>
@@ -103,21 +118,52 @@ export function ResultsTable({ result }: { result: QueryRows }) {
   )
 }
 
-export function ResultChart({ kind, result }: { kind: ChartKind; result: QueryRows }) {
-  const data = result.rows
-    .filter(row => row[0] != null && row[1] != null)
-    .map(row => ({ label: String(row[0]), x: Number(row[0]), value: Number(row[1]) }))
-    .filter(row => Number.isFinite(row.value))
+export function ResultChart({
+  kind,
+  result,
+  recommendation,
+}: {
+  kind: ChartKind
+  result: QueryRows
+  recommendation?: ChartRecommendation | null
+}) {
+  const { xIndex, yIndex, xName, yName } = useMemo(
+    () => resolveChartAxes(result, recommendation),
+    [result, recommendation],
+  )
+
+  const data = useMemo(() => {
+    const mapped = result.rows
+      .filter(row => row[xIndex] != null && row[yIndex] != null)
+      .map(row => ({
+        rawLabel: String(row[xIndex]),
+        label: kind === 'line' ? formatChartTick(String(row[xIndex])) : String(row[xIndex]),
+        x: Number(row[xIndex]),
+        value: Number(row[yIndex]),
+      }))
+      .filter(row => Number.isFinite(row.value))
+
+    if (kind === 'line') {
+      return [...mapped].sort((a, b) => a.rawLabel.localeCompare(b.rawLabel))
+    }
+    return mapped
+  }, [kind, result.rows, xIndex, yIndex])
+
+  const yLabel = humanizeColumnLabel(yName)
+  const xLabel = humanizeColumnLabel(xName)
+  const valueFormatter = (val: number | string) =>
+    typeof val === 'number' ? formatCellValue(val, yName) : String(val)
 
   if (kind === 'kpi') {
     const raw = result.rows[0]?.[0]
+    const col = result.columns[0] || ''
     return (
-      <div className="flex min-h-[180px] flex-col items-center justify-center px-6 py-8 text-center">
-        <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-          {result.columns[0]}
+      <div className="flex min-h-[168px] flex-col items-center justify-center px-6 py-8 text-center">
+        <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground" title={col}>
+          {humanizeColumnLabel(col)}
         </div>
         <div className="mt-2 font-mono text-4xl font-semibold tracking-tight text-foreground tabular-nums sm:text-5xl">
-          {raw == null ? 'NULL' : typeof raw === 'number' ? formatNumber(raw, Number.isInteger(raw) ? 0 : 2) : String(raw)}
+          {raw == null ? 'NULL' : formatCellValue(raw, col)}
         </div>
       </div>
     )
@@ -127,64 +173,185 @@ export function ResultChart({ kind, result }: { kind: ChartKind; result: QueryRo
     return <div className="px-6 py-12 text-center text-xs text-muted-foreground">No chartable values were returned.</div>
   }
 
+  if (kind === 'pie') {
+    const total = data.reduce((sum, item) => sum + Math.max(0, item.value), 0)
+    return (
+      <div className="grid gap-4 p-4 sm:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)] sm:items-center" role="img" aria-label="Pie chart of query results">
+        <div className="h-[260px] w-full">
+          <ResponsiveContainer width="100%" height="100%">
+            <PieChart>
+              <Tooltip content={<ChartTooltip valueFormatter={valueFormatter} />} />
+              <Pie
+                data={data}
+                dataKey="value"
+                nameKey="rawLabel"
+                innerRadius={56}
+                outerRadius={96}
+                paddingAngle={2}
+                stroke="var(--card)"
+                strokeWidth={2}
+                isAnimationActive={false}
+              >
+                {data.map((_, index) => (
+                  <Cell key={index} fill={CHART_SERIES_VARS[index % CHART_SERIES_VARS.length]} />
+                ))}
+              </Pie>
+            </PieChart>
+          </ResponsiveContainer>
+        </div>
+        <ul className="space-y-1.5 text-xs">
+          {data.map((entry, index) => {
+            const pct = total > 0 ? ((entry.value / total) * 100).toFixed(1) : '0.0'
+            return (
+              <li key={`${entry.rawLabel}-${index}`} className="flex items-center justify-between gap-3">
+                <span className="flex min-w-0 items-center gap-2">
+                  <span
+                    aria-hidden="true"
+                    className="h-2.5 w-2.5 shrink-0 rounded-[2px]"
+                    style={{ backgroundColor: CHART_SERIES_VARS[index % CHART_SERIES_VARS.length] }}
+                  />
+                  <span className="truncate text-foreground" title={entry.rawLabel}>{entry.rawLabel}</span>
+                </span>
+                <span className="shrink-0 font-mono text-muted-foreground tabular-nums">
+                  {formatCellValue(entry.value, yName)} ({pct}%)
+                </span>
+              </li>
+            )
+          })}
+        </ul>
+      </div>
+    )
+  }
+
+  if (kind === 'horizontal_bar') {
+    const height = Math.max(240, Math.min(460, data.length * 36 + 56))
+    return (
+      <div className="w-full p-4" style={{ height }} role="img" aria-label="Horizontal bar chart of query results">
+        <ResponsiveContainer width="100%" height="100%">
+          <BarChart data={data} layout="vertical" margin={{ top: 4, right: 20, bottom: 4, left: 8 }}>
+            <CartesianGrid stroke={CHART_GRID_STROKE} strokeDasharray="3 3" horizontal={false} />
+            <XAxis
+              type="number"
+              tick={CHART_TICK_STYLE}
+              tickFormatter={formatChartTick}
+              axisLine={{ stroke: CHART_GRID_STROKE }}
+              tickLine={false}
+            />
+            <YAxis
+              type="category"
+              dataKey="rawLabel"
+              width={136}
+              tick={CHART_TICK_STYLE}
+              tickFormatter={val => formatChartTick(String(val))}
+              axisLine={false}
+              tickLine={false}
+            />
+            <Tooltip
+              cursor={{ fill: 'color-mix(in srgb, var(--surface-2) 60%, transparent)' }}
+              content={<ChartTooltip valueFormatter={valueFormatter} />}
+            />
+            <Bar
+              dataKey="value"
+              name={yLabel}
+              fill={CHART_SERIES_VARS[0]}
+              radius={[0, 4, 4, 0]}
+              maxBarSize={26}
+              isAnimationActive={false}
+            />
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+    )
+  }
+
   return (
     <div className="h-[290px] w-full p-4" role="img" aria-label={`${kind} chart of query results`}>
       <ResponsiveContainer width="100%" height="100%">
         {kind === 'line' ? (
-          <LineChart data={data}>
+          <LineChart data={data} margin={{ top: 8, right: 16, bottom: 4, left: 0 }}>
             <CartesianGrid stroke={CHART_GRID_STROKE} strokeDasharray="3 3" vertical={false} />
-            <XAxis dataKey="label" tick={CHART_TICK_STYLE} axisLine={{ stroke: CHART_GRID_STROKE }} tickLine={false} />
-            <YAxis tick={CHART_TICK_STYLE} axisLine={false} tickLine={false} />
-            <Tooltip content={<ChartTooltip />} />
+            <XAxis
+              dataKey="label"
+              tick={CHART_TICK_STYLE}
+              axisLine={{ stroke: CHART_GRID_STROKE }}
+              tickLine={false}
+              minTickGap={24}
+            />
+            <YAxis
+              tick={CHART_TICK_STYLE}
+              tickFormatter={formatChartTick}
+              axisLine={false}
+              tickLine={false}
+              width={54}
+            />
+            <Tooltip content={<ChartTooltip valueFormatter={valueFormatter} />} />
             <Line
               type="monotone"
               dataKey="value"
-              name={result.columns[1] || 'Value'}
+              name={yLabel}
               stroke={CHART_SERIES_VARS[0]}
               strokeWidth={2}
-              dot={{ r: 2.5, fill: CHART_SERIES_VARS[0], strokeWidth: 0 }}
+              dot={data.length <= 24 ? { r: 2.5, fill: CHART_SERIES_VARS[0], strokeWidth: 0 } : false}
               activeDot={{ r: 4 }}
               isAnimationActive={false}
             />
           </LineChart>
-        ) : kind === 'pie' ? (
-          <PieChart>
-            <Tooltip content={<ChartTooltip />} />
-            <Pie
-              data={data}
-              dataKey="value"
-              nameKey="label"
-              innerRadius={62}
-              outerRadius={102}
-              paddingAngle={2}
-              stroke="var(--card)"
-              strokeWidth={2}
-              isAnimationActive={false}
-            >
-              {data.map((_, index) => (
-                <Cell key={index} fill={CHART_SERIES_VARS[index % CHART_SERIES_VARS.length]} />
-              ))}
-            </Pie>
-          </PieChart>
         ) : kind === 'scatter' ? (
-          <ScatterChart>
+          <ScatterChart margin={{ top: 8, right: 16, bottom: 4, left: 0 }}>
             <CartesianGrid stroke={CHART_GRID_STROKE} strokeDasharray="3 3" />
-            <XAxis dataKey="x" type="number" name={result.columns[0]} tick={CHART_TICK_STYLE} axisLine={{ stroke: CHART_GRID_STROKE }} tickLine={false} />
-            <YAxis dataKey="value" type="number" name={result.columns[1]} tick={CHART_TICK_STYLE} axisLine={false} tickLine={false} />
-            <Tooltip cursor={{ strokeDasharray: '3 3', stroke: 'var(--border-strong)' }} content={<ChartTooltip />} />
-            <Scatter name={result.columns[1] || 'Value'} data={data} fill={CHART_SERIES_VARS[0]} isAnimationActive={false} />
+            <XAxis
+              dataKey="x"
+              type="number"
+              name={xLabel}
+              tick={CHART_TICK_STYLE}
+              tickFormatter={formatChartTick}
+              axisLine={{ stroke: CHART_GRID_STROKE }}
+              tickLine={false}
+            />
+            <YAxis
+              dataKey="value"
+              type="number"
+              name={yLabel}
+              tick={CHART_TICK_STYLE}
+              tickFormatter={formatChartTick}
+              axisLine={false}
+              tickLine={false}
+              width={54}
+            />
+            <Tooltip
+              cursor={{ strokeDasharray: '3 3', stroke: 'var(--border-strong)' }}
+              content={<ChartTooltip valueFormatter={valueFormatter} />}
+            />
+            <Scatter name={yLabel} data={data} fill={CHART_SERIES_VARS[0]} isAnimationActive={false} />
           </ScatterChart>
         ) : (
-          <BarChart data={data}>
+          <BarChart data={data} margin={{ top: 8, right: 12, bottom: 4, left: 0 }}>
             <CartesianGrid stroke={CHART_GRID_STROKE} strokeDasharray="3 3" vertical={false} />
-            <XAxis dataKey="label" tick={CHART_TICK_STYLE} axisLine={{ stroke: CHART_GRID_STROKE }} tickLine={false} />
-            <YAxis tick={CHART_TICK_STYLE} axisLine={false} tickLine={false} />
-            <Tooltip cursor={{ fill: 'color-mix(in srgb, var(--surface-2) 60%, transparent)' }} content={<ChartTooltip />} />
+            <XAxis
+              dataKey="rawLabel"
+              tick={CHART_TICK_STYLE}
+              tickFormatter={val => formatChartTick(String(val))}
+              axisLine={{ stroke: CHART_GRID_STROKE }}
+              tickLine={false}
+              interval="preserveStartEnd"
+            />
+            <YAxis
+              tick={CHART_TICK_STYLE}
+              tickFormatter={formatChartTick}
+              axisLine={false}
+              tickLine={false}
+              width={54}
+            />
+            <Tooltip
+              cursor={{ fill: 'color-mix(in srgb, var(--surface-2) 60%, transparent)' }}
+              content={<ChartTooltip valueFormatter={valueFormatter} />}
+            />
             <Bar
               dataKey="value"
-              name={result.columns[1] || 'Value'}
+              name={yLabel}
               fill={CHART_SERIES_VARS[0]}
               radius={[4, 4, 0, 0]}
+              maxBarSize={56}
               isAnimationActive={false}
             />
           </BarChart>
@@ -194,11 +361,28 @@ export function ResultChart({ kind, result }: { kind: ChartKind; result: QueryRo
   )
 }
 
-export function QueryResults({ response }: { response: AgentResponse }) {
+export function QueryResults({
+  response,
+  preferredChart,
+}: {
+  response: AgentResponse
+  preferredChart?: 'auto' | ChartKind | null
+}) {
   const result = response.result
-  const choices = useMemo(() => (result ? compatibleCharts(result, response.question) : (['table'] as ChartKind[])), [result, response.question])
+  const recommendation = response.analysis?.recommended_chart
+  const choices = useMemo(
+    () => (result ? compatibleCharts(result, response.question, recommendation) : (['table'] as ChartKind[])),
+    [result, response.question, recommendation],
+  )
+  const defaultChoice = useMemo(() => {
+    if (preferredChart && preferredChart !== 'auto' && choices.includes(preferredChart)) {
+      return preferredChart
+    }
+    return choices[0]
+  }, [choices, preferredChart])
+
   const [choice, setChoice] = useState<ChartKind | null>(null)
-  const selected = choice && choices.includes(choice) ? choice : choices[0]
+  const selected = choice && choices.includes(choice) ? choice : defaultChoice
 
   if (!result) return null
 
@@ -221,48 +405,50 @@ export function QueryResults({ response }: { response: AgentResponse }) {
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-xs font-semibold text-foreground">Results</h3>
             <span className="text-[11px] text-muted-foreground tabular-nums">
-              {formatNumber(result.returned_row_count)} rows · {result.columns.length} cols
+              {formatNumber(result.returned_row_count)} row{result.returned_row_count === 1 ? '' : 's'} · {result.columns.length} col{result.columns.length === 1 ? '' : 's'}
             </span>
             {result.truncated && <StatusBadge status="warning" label="Truncated" showIcon={false} />}
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div
-            className="inline-flex rounded-md border border-border bg-surface-2 p-0.5"
-            role="group"
-            aria-label="Visualization type"
-          >
-            {choices.map(kind => (
-              <button
-                key={kind}
-                type="button"
-                onClick={() => setChoice(kind)}
-                aria-pressed={selected === kind}
-                className={cn(
-                  'rounded-sm px-2.5 py-1 text-[11px] font-medium capitalize transition-colors',
-                  selected === kind
-                    ? 'bg-card text-foreground shadow-[var(--shadow)]'
-                    : 'text-muted-foreground hover:text-foreground',
-                )}
-              >
-                {kind}
-              </button>
-            ))}
+        {result.rows.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            <div
+              className="inline-flex rounded-md border border-border bg-surface-2 p-0.5"
+              role="group"
+              aria-label="Visualization type"
+            >
+              {choices.map(kind => (
+                <button
+                  key={kind}
+                  type="button"
+                  onClick={() => setChoice(kind)}
+                  aria-pressed={selected === kind}
+                  className={cn(
+                    'rounded-sm px-2.5 py-1 text-[11px] font-medium transition-colors',
+                    selected === kind
+                      ? 'bg-card text-foreground shadow-[var(--shadow)]'
+                      : 'text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  {chartKindLabel(kind)}
+                </button>
+              ))}
+            </div>
+            <Button size="sm" variant="outline" onClick={download} aria-label="Export results as CSV">
+              <Download className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="hidden sm:inline">CSV</span>
+            </Button>
           </div>
-          <Button size="sm" variant="outline" onClick={download} aria-label="Export results as CSV">
-            <Download className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="hidden sm:inline">CSV</span>
-          </Button>
-        </div>
+        )}
       </div>
 
       {!result.rows.length ? (
-        <div className="px-6 py-12 text-center text-xs text-muted-foreground">No rows matched this query.</div>
+        <div className="px-6 py-12 text-center text-xs text-muted-foreground">No matching rows were returned by this query.</div>
       ) : selected === 'table' ? (
         <ResultsTable result={result} />
       ) : (
-        <ResultChart kind={selected} result={result} />
+        <ResultChart kind={selected} result={result} recommendation={recommendation} />
       )}
 
       {result.truncated && (
