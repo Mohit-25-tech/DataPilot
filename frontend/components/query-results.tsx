@@ -36,7 +36,7 @@ import type { AgentResponse, ChartRecommendation, QueryRows } from '@/lib/types'
 import { cn, formatNumber } from '@/lib/utils'
 
 export function SqlBlock({ sql, dialect }: { sql: string; dialect?: string }) {
-  return <SqlCodeBlock sql={sql} label="Validated SQL" dialect={dialect} validated showLineNumbers />
+  return <SqlCodeBlock sql={sql} label="Validated SQL" dialect={dialect} validated showLineNumbers allowExpand />
 }
 
 export function ResultsTable({ result }: { result: QueryRows }) {
@@ -118,6 +118,8 @@ export function ResultsTable({ result }: { result: QueryRows }) {
   )
 }
 
+const HIGH_CARDINALITY_THRESHOLD = 20
+
 export function ResultChart({
   kind,
   result,
@@ -127,12 +129,13 @@ export function ResultChart({
   result: QueryRows
   recommendation?: ChartRecommendation | null
 }) {
+  const [showAllCategories, setShowAllCategories] = useState(false)
   const { xIndex, yIndex, xName, yName } = useMemo(
     () => resolveChartAxes(result, recommendation),
     [result, recommendation],
   )
 
-  const data = useMemo(() => {
+  const allData = useMemo(() => {
     const mapped = result.rows
       .filter(row => row[xIndex] != null && row[yIndex] != null)
       .map(row => ({
@@ -148,6 +151,13 @@ export function ResultChart({
     }
     return mapped
   }, [kind, result.rows, xIndex, yIndex])
+
+  const isCategoricalBar = kind === 'bar' || kind === 'horizontal_bar'
+  const isHighCardinality = isCategoricalBar && allData.length > HIGH_CARDINALITY_THRESHOLD
+  const data = useMemo(
+    () => (isHighCardinality && !showAllCategories ? allData.slice(0, HIGH_CARDINALITY_THRESHOLD) : allData),
+    [allData, isHighCardinality, showAllCategories],
+  )
 
   const yLabel = humanizeColumnLabel(yName)
   const xLabel = humanizeColumnLabel(xName)
@@ -172,6 +182,23 @@ export function ResultChart({
   if (!data.length) {
     return <div className="px-6 py-12 text-center text-xs text-muted-foreground">No chartable values were returned.</div>
   }
+
+  const cardinalityNotice = isHighCardinality ? (
+    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-surface-2/60 px-4 py-2 text-[11px] text-muted-foreground">
+      <span>
+        {showAllCategories
+          ? `Showing all ${formatNumber(allData.length)} returned categories.`
+          : `Showing first ${HIGH_CARDINALITY_THRESHOLD} of ${formatNumber(allData.length)} returned categories for chart readability. Switch to Table or export CSV for all rows.`}
+      </span>
+      <button
+        type="button"
+        onClick={() => setShowAllCategories(value => !value)}
+        className="shrink-0 font-medium text-primary hover:underline"
+      >
+        {showAllCategories ? `Show first ${HIGH_CARDINALITY_THRESHOLD}` : `Show all ${formatNumber(allData.length)}`}
+      </button>
+    </div>
+  ) : null
 
   if (kind === 'pie') {
     const total = data.reduce((sum, item) => sum + Math.max(0, item.value), 0)
@@ -224,139 +251,157 @@ export function ResultChart({
   }
 
   if (kind === 'horizontal_bar') {
-    const height = Math.max(240, Math.min(460, data.length * 36 + 56))
+    const innerHeight = Math.max(240, data.length * 32 + 56)
+    const maxContainerHeight = showAllCategories ? 520 : 480
     return (
-      <div className="w-full p-4" style={{ height }} role="img" aria-label="Horizontal bar chart of query results">
-        <ResponsiveContainer width="100%" height="100%">
-          <BarChart data={data} layout="vertical" margin={{ top: 4, right: 20, bottom: 4, left: 8 }}>
-            <CartesianGrid stroke={CHART_GRID_STROKE} strokeDasharray="3 3" horizontal={false} />
-            <XAxis
-              type="number"
-              tick={CHART_TICK_STYLE}
-              tickFormatter={formatChartTick}
-              axisLine={{ stroke: CHART_GRID_STROKE }}
-              tickLine={false}
-            />
-            <YAxis
-              type="category"
-              dataKey="rawLabel"
-              width={136}
-              tick={CHART_TICK_STYLE}
-              tickFormatter={val => formatChartTick(String(val))}
-              axisLine={false}
-              tickLine={false}
-            />
-            <Tooltip
-              cursor={{ fill: 'color-mix(in srgb, var(--surface-2) 60%, transparent)' }}
-              content={<ChartTooltip valueFormatter={valueFormatter} />}
-            />
-            <Bar
-              dataKey="value"
-              name={yLabel}
-              fill={CHART_SERIES_VARS[0]}
-              radius={[0, 4, 4, 0]}
-              maxBarSize={26}
-              isAnimationActive={false}
-            />
-          </BarChart>
-        </ResponsiveContainer>
+      <div>
+        {cardinalityNotice}
+        <div
+          className="w-full overflow-y-auto scrollbar-thin"
+          style={{ maxHeight: maxContainerHeight }}
+        >
+          <div className="w-full p-4" style={{ height: innerHeight }} role="img" aria-label="Horizontal bar chart of query results">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={data} layout="vertical" margin={{ top: 4, right: 20, bottom: 4, left: 8 }}>
+                <CartesianGrid stroke={CHART_GRID_STROKE} strokeDasharray="3 3" horizontal={false} />
+                <XAxis
+                  type="number"
+                  tick={CHART_TICK_STYLE}
+                  tickFormatter={formatChartTick}
+                  axisLine={{ stroke: CHART_GRID_STROKE }}
+                  tickLine={false}
+                />
+                <YAxis
+                  type="category"
+                  dataKey="rawLabel"
+                  width={136}
+                  tick={CHART_TICK_STYLE}
+                  tickFormatter={val => formatChartTick(String(val))}
+                  axisLine={false}
+                  tickLine={false}
+                />
+                <Tooltip
+                  cursor={{ fill: 'color-mix(in srgb, var(--surface-2) 60%, transparent)' }}
+                  content={<ChartTooltip valueFormatter={valueFormatter} />}
+                />
+                <Bar
+                  dataKey="value"
+                  name={yLabel}
+                  fill={CHART_SERIES_VARS[0]}
+                  radius={[0, 4, 4, 0]}
+                  maxBarSize={26}
+                  isAnimationActive={false}
+                />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+        <div className="border-t border-border/60 px-4 py-1.5 text-right text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+          {xLabel} vs {yLabel}
+        </div>
       </div>
     )
   }
 
   return (
-    <div className="h-[290px] w-full p-4" role="img" aria-label={`${kind} chart of query results`}>
-      <ResponsiveContainer width="100%" height="100%">
-        {kind === 'line' ? (
-          <LineChart data={data} margin={{ top: 8, right: 16, bottom: 4, left: 0 }}>
-            <CartesianGrid stroke={CHART_GRID_STROKE} strokeDasharray="3 3" vertical={false} />
-            <XAxis
-              dataKey="label"
-              tick={CHART_TICK_STYLE}
-              axisLine={{ stroke: CHART_GRID_STROKE }}
-              tickLine={false}
-              minTickGap={24}
-            />
-            <YAxis
-              tick={CHART_TICK_STYLE}
-              tickFormatter={formatChartTick}
-              axisLine={false}
-              tickLine={false}
-              width={54}
-            />
-            <Tooltip content={<ChartTooltip valueFormatter={valueFormatter} />} />
-            <Line
-              type="monotone"
-              dataKey="value"
-              name={yLabel}
-              stroke={CHART_SERIES_VARS[0]}
-              strokeWidth={2}
-              dot={data.length <= 24 ? { r: 2.5, fill: CHART_SERIES_VARS[0], strokeWidth: 0 } : false}
-              activeDot={{ r: 4 }}
-              isAnimationActive={false}
-            />
-          </LineChart>
-        ) : kind === 'scatter' ? (
-          <ScatterChart margin={{ top: 8, right: 16, bottom: 4, left: 0 }}>
-            <CartesianGrid stroke={CHART_GRID_STROKE} strokeDasharray="3 3" />
-            <XAxis
-              dataKey="x"
-              type="number"
-              name={xLabel}
-              tick={CHART_TICK_STYLE}
-              tickFormatter={formatChartTick}
-              axisLine={{ stroke: CHART_GRID_STROKE }}
-              tickLine={false}
-            />
-            <YAxis
-              dataKey="value"
-              type="number"
-              name={yLabel}
-              tick={CHART_TICK_STYLE}
-              tickFormatter={formatChartTick}
-              axisLine={false}
-              tickLine={false}
-              width={54}
-            />
-            <Tooltip
-              cursor={{ strokeDasharray: '3 3', stroke: 'var(--border-strong)' }}
-              content={<ChartTooltip valueFormatter={valueFormatter} />}
-            />
-            <Scatter name={yLabel} data={data} fill={CHART_SERIES_VARS[0]} isAnimationActive={false} />
-          </ScatterChart>
-        ) : (
-          <BarChart data={data} margin={{ top: 8, right: 12, bottom: 4, left: 0 }}>
-            <CartesianGrid stroke={CHART_GRID_STROKE} strokeDasharray="3 3" vertical={false} />
-            <XAxis
-              dataKey="rawLabel"
-              tick={CHART_TICK_STYLE}
-              tickFormatter={val => formatChartTick(String(val))}
-              axisLine={{ stroke: CHART_GRID_STROKE }}
-              tickLine={false}
-              interval="preserveStartEnd"
-            />
-            <YAxis
-              tick={CHART_TICK_STYLE}
-              tickFormatter={formatChartTick}
-              axisLine={false}
-              tickLine={false}
-              width={54}
-            />
-            <Tooltip
-              cursor={{ fill: 'color-mix(in srgb, var(--surface-2) 60%, transparent)' }}
-              content={<ChartTooltip valueFormatter={valueFormatter} />}
-            />
-            <Bar
-              dataKey="value"
-              name={yLabel}
-              fill={CHART_SERIES_VARS[0]}
-              radius={[4, 4, 0, 0]}
-              maxBarSize={56}
-              isAnimationActive={false}
-            />
-          </BarChart>
-        )}
-      </ResponsiveContainer>
+    <div>
+      {cardinalityNotice}
+      <div className="h-[290px] w-full p-4" role="img" aria-label={`${kind} chart of query results`}>
+        <ResponsiveContainer width="100%" height="100%">
+          {kind === 'line' ? (
+            <LineChart data={data} margin={{ top: 8, right: 16, bottom: 4, left: 0 }}>
+              <CartesianGrid stroke={CHART_GRID_STROKE} strokeDasharray="3 3" vertical={false} />
+              <XAxis
+                dataKey="label"
+                tick={CHART_TICK_STYLE}
+                axisLine={{ stroke: CHART_GRID_STROKE }}
+                tickLine={false}
+                minTickGap={24}
+              />
+              <YAxis
+                tick={CHART_TICK_STYLE}
+                tickFormatter={formatChartTick}
+                axisLine={false}
+                tickLine={false}
+                width={54}
+              />
+              <Tooltip content={<ChartTooltip valueFormatter={valueFormatter} />} />
+              <Line
+                type="monotone"
+                dataKey="value"
+                name={yLabel}
+                stroke={CHART_SERIES_VARS[0]}
+                strokeWidth={2}
+                dot={data.length <= 24 ? { r: 2.5, fill: CHART_SERIES_VARS[0], strokeWidth: 0 } : false}
+                activeDot={{ r: 4 }}
+                isAnimationActive={false}
+              />
+            </LineChart>
+          ) : kind === 'scatter' ? (
+            <ScatterChart margin={{ top: 8, right: 16, bottom: 4, left: 0 }}>
+              <CartesianGrid stroke={CHART_GRID_STROKE} strokeDasharray="3 3" />
+              <XAxis
+                dataKey="x"
+                type="number"
+                name={xLabel}
+                tick={CHART_TICK_STYLE}
+                tickFormatter={formatChartTick}
+                axisLine={{ stroke: CHART_GRID_STROKE }}
+                tickLine={false}
+              />
+              <YAxis
+                dataKey="value"
+                type="number"
+                name={yLabel}
+                tick={CHART_TICK_STYLE}
+                tickFormatter={formatChartTick}
+                axisLine={false}
+                tickLine={false}
+                width={54}
+              />
+              <Tooltip
+                cursor={{ strokeDasharray: '3 3', stroke: 'var(--border-strong)' }}
+                content={<ChartTooltip valueFormatter={valueFormatter} />}
+              />
+              <Scatter name={yLabel} data={data} fill={CHART_SERIES_VARS[0]} isAnimationActive={false} />
+            </ScatterChart>
+          ) : (
+            <BarChart data={data} margin={{ top: 8, right: 12, bottom: 4, left: 0 }}>
+              <CartesianGrid stroke={CHART_GRID_STROKE} strokeDasharray="3 3" vertical={false} />
+              <XAxis
+                dataKey="rawLabel"
+                tick={CHART_TICK_STYLE}
+                tickFormatter={val => formatChartTick(String(val))}
+                axisLine={{ stroke: CHART_GRID_STROKE }}
+                tickLine={false}
+                interval="preserveStartEnd"
+              />
+              <YAxis
+                tick={CHART_TICK_STYLE}
+                tickFormatter={formatChartTick}
+                axisLine={false}
+                tickLine={false}
+                width={54}
+              />
+              <Tooltip
+                cursor={{ fill: 'color-mix(in srgb, var(--surface-2) 60%, transparent)' }}
+                content={<ChartTooltip valueFormatter={valueFormatter} />}
+              />
+              <Bar
+                dataKey="value"
+                name={yLabel}
+                fill={CHART_SERIES_VARS[0]}
+                radius={[4, 4, 0, 0]}
+                maxBarSize={56}
+                isAnimationActive={false}
+              />
+            </BarChart>
+          )}
+        </ResponsiveContainer>
+      </div>
+      <div className="border-t border-border/60 px-4 py-1.5 text-right text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+        {xLabel} vs {yLabel}
+      </div>
     </div>
   )
 }
