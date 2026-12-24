@@ -244,3 +244,30 @@ def test_timeout_callback_is_cleared_after_interruption(database, monkeypatch):
     assert caught.value.code == "QUERY_TIMEOUT"
     assert events[0] == (False, 100)
     assert events[-1] == (True, 0)
+
+
+def test_decimal_serializes_as_finite_number():
+    from decimal import Decimal
+
+    from app.query_execution import _json_value
+
+    assert _json_value(Decimal("46435.00")) == 46435.0
+    assert isinstance(_json_value(Decimal("46435.00")), float)
+    assert _json_value(Decimal("0.00")) == 0.0
+    assert _json_value(Decimal("-12.34")) == -12.34
+    assert _json_value(Decimal("178.5961")) == 178.5961
+    # Typical PostgreSQL AVG(...) numeric output converts to finite float.
+    avg_val = _json_value(Decimal("178.5961538461538462"))
+    assert isinstance(avg_val, float)
+    assert avg_val == pytest.approx(178.59615384615385)
+    # Boundary at IEEE-754 MAX_SAFE_INTEGER (2^53 - 1).
+    assert _json_value(Decimal("9007199254740991")) == 9007199254740991.0
+    assert _json_value(Decimal("9007199254740993")) == "9007199254740993"
+    assert _json_value(Decimal("-9007199254740993")) == "-9007199254740993"
+    assert _json_value(Decimal("9007199254740993.50")) == "9007199254740993.50"
+    # Overflow and non-finite Decimals stay exact strings.
+    assert _json_value(Decimal("1e400")) == "1E+400"
+    assert _json_value(Decimal("NaN")) == "NaN"
+    assert _json_value(Decimal("Infinity")) == "Infinity"
+    assert _json_value(Decimal("-Infinity")) == "-Infinity"
+    assert _json_value(Decimal("sNaN")) == "sNaN"
