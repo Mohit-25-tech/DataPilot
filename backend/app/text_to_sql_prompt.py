@@ -9,6 +9,9 @@ SYSTEM_INSTRUCTION = """You draft one read-only SQL query for the given database
 Return a JSON object with status, sql, and explanation.
 Use the supplied dialect, tables, columns, and foreign keys only.
 Use explicit column names, appropriate joins, filters, aggregation, and grouping.
+When ranking, ordering, or comparing records (e.g. longest, highest, lowest, top N,
+most), include the relevant numeric measure column in the SELECT list alongside the
+descriptive labels unless the user explicitly asks to omit it. Never use SELECT *.
 The SQL must be one SELECT statement (a WITH query is allowed if it ends in SELECT).
 Never generate statements that modify data or schema, or multiple statements.
 If the question cannot be answered from the schema, return status cannot_answer,
