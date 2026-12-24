@@ -24,6 +24,7 @@ from app.agent_schemas import (
     AgentMetrics,
     AgentResponse,
     AgentTrace,
+    AnalyticalSummary,
     AnswerDraft,
     IntentDecision,
 )
@@ -36,6 +37,7 @@ from app.llm_router import LLMRouter
 from app.mcp_server.schemas import GeneratedSQLResult, SafeQueryResult
 from app.observability import record_agent, request_id_var, span
 from app.query_schemas import ModelDraft, ProviderAttempt, TokenUsage
+from app.result_analysis import analyze_query_result
 from app.schema_access import filter_schema
 from app.schema_context import build_schema_context
 from app.security_schemas import QueryRows, ValidationResult
@@ -68,6 +70,7 @@ class AgentState(TypedDict, total=False):
     validation_result: ValidationResult | None
     policy_violations: tuple[str, ...]
     execution_result: QueryRows | None
+    analysis: AnalyticalSummary | None
     final_answer: str
     status: str
     route: str
@@ -521,13 +524,21 @@ class AgentService:
         if state["intent"] == "schema_exploration":
             context = state["schema_context"]
             state["final_answer"] = context[:2000]
+            state["analysis"] = None
             state["status"] = "completed"
             state["route"] = "done"
             return
         rows = state["execution_result"]
         if rows is None:
             raise ValueError("Missing execution result")
-        fallback = self._fallback_answer(rows)
+        analysis = analyze_query_result(
+            state["question"],
+            state["validated_sql"],
+            rows,
+            dialect=self._dialect,
+        )
+        state["analysis"] = analysis
+        fallback = analysis.answer
         if not settings.agent_allow_external_results:
             state["final_answer"] = fallback
         else:
@@ -638,6 +649,7 @@ class AgentService:
             result=state["execution_result"]
             if state["status"] == "completed"
             else None,
+            analysis=state.get("analysis") if state["status"] == "completed" else None,
             agent=AgentMetadata(
                 retry_count=state["retry_count"],
                 tool_call_count=state["tool_call_count"],
@@ -669,6 +681,7 @@ class AgentService:
             "validation_result": None,
             "policy_violations": (),
             "execution_result": None,
+            "analysis": None,
             "final_answer": "",
             "status": "running",
             "route": "",

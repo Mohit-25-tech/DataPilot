@@ -5,6 +5,35 @@ export interface ValidationResult { allowed: boolean; policy_version: string; vi
 export interface QueryRows { columns: string[]; rows: (string | number | boolean | null)[][]; returned_row_count: number; truncated: boolean }
 export interface AgentTrace { node: string; tool: string | null; status: string; duration_ms: number; retry_attempt: number; code: string | null; route: string | null }
 export interface ProviderAttempt { task: string; provider: string; model: string; status: 'completed' | 'failed'; latency_ms: number; input_tokens: number | null; output_tokens: number | null; estimated_cost_usd: string | null; reason: string | null }
+export type InsightType =
+  | 'scalar'
+  | 'ranking'
+  | 'distribution'
+  | 'trend'
+  | 'comparison'
+  | 'summary'
+  | 'tie'
+  | 'completeness'
+export type RecommendedChartType = 'kpi' | 'bar' | 'horizontal_bar' | 'line' | 'pie' | 'scatter' | 'table'
+export type ResultPattern = 'empty' | 'scalar' | 'ranked' | 'grouped' | 'time_series' | 'detail_table' | 'ambiguous'
+export interface AnalyticalInsight { type: InsightType; label: string; description: string }
+export interface AnalyticalKpi { label: string; value: number | string; unit?: string | null; detail?: string | null }
+export interface ChartRecommendation {
+  type: RecommendedChartType
+  x_key?: string | null
+  y_key?: string | null
+  reason?: string | null
+  compatible_types?: RecommendedChartType[]
+}
+export interface AnalyticalSummary {
+  pattern: ResultPattern
+  answer: string
+  insights: AnalyticalInsight[]
+  kpis: AnalyticalKpi[]
+  recommended_chart: ChartRecommendation
+  warnings: string[]
+  synthesis_latency_ms: number
+}
 export interface AgentResponse {
   request_id: string
   status: AgentStatus
@@ -14,6 +43,7 @@ export interface AgentResponse {
   sql: string | null
   validation: ValidationResult | null
   result: QueryRows | null
+  analysis?: AnalyticalSummary | null
   agent: { retry_count: number; tool_call_count: number; trace: AgentTrace[] }
   metrics: { total_latency_ms: number; input_tokens: number | null; output_tokens: number | null; model_identifier: string | null; provider_attempts: ProviderAttempt[]; fallback_count: number; estimated_cost_usd: string | null }
 }

@@ -152,7 +152,10 @@ def test_graph_compiles_and_completes(database):
     result = ask(client)
     assert result.status == "completed"
     assert result.result.rows == [[3]]
-    assert result.answer == "The result is 3."
+    assert result.answer == "There are 3 customers in the database."
+    assert result.analysis is not None
+    assert result.analysis.pattern == "scalar"
+    assert result.analysis.recommended_chart.type == "kpi"
     assert result.agent.tool_call_count == 5
     assert result.agent.retry_count == 0
     assert [entry.node for entry in result.agent.trace] == [
@@ -326,7 +329,10 @@ def test_synthesis_fallback_preserves_results(database, monkeypatch):
     result = ask(FakeClient(engine), model)
     assert result.status == "completed"
     assert result.result.rows == [[3]]
-    assert result.answer == "The result is 3."
+    assert result.answer == "There are 3 customers in the database."
+    assert result.analysis is not None
+    assert result.analysis.pattern == "scalar"
+    assert result.analysis.recommended_chart.type == "kpi"
 
 
 def test_cannot_answer_does_not_validate_or_execute(database):
