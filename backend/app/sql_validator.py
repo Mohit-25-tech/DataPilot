@@ -117,6 +117,20 @@ _SUPPORTED_DIALECTS = frozenset({"sqlite", "postgresql"})
 _PG_SQLGLOT_DIALECT = "postgres"
 
 
+_SAFE_DATE_UNITS = frozenset(
+    {"YEAR", "QUARTER", "MONTH", "WEEK", "DAY", "HOUR", "MINUTE", "SECOND"}
+)
+
+
+def _is_safe_date_unit(node: exp.Expression) -> bool:
+    if not isinstance(node, exp.Var) or node.name.upper() not in _SAFE_DATE_UNITS:
+        return False
+    return (
+        isinstance(node.parent, (exp.TimestampTrunc, exp.DateTrunc))
+        and node.arg_key == "unit"
+    ) or (isinstance(node.parent, exp.Extract) and node.arg_key == "this")
+
+
 def _sqlglot_dialect(dialect: str) -> str:
     return _PG_SQLGLOT_DIALECT if dialect == "postgresql" else dialect
 
@@ -240,6 +254,9 @@ class SqlValidator:
             if isinstance(node, exp.Select) and not node.expressions:
                 return self._fail("INVALID_SQL", "SELECT must contain a projection")
             if isinstance(node, exp.Func):
+                # Allow only real boolean connectors, never Anonymous("AND"/"OR").
+                if isinstance(node, (exp.And, exp.Or)):
+                    continue
                 function_name = (
                     node.name.upper()
                     if isinstance(node, exp.Anonymous)
@@ -249,7 +266,9 @@ class SqlValidator:
                     return self._fail(
                         "FORBIDDEN_FUNCTION", "SQL function is not approved"
                     )
-            elif type(node).__name__ not in _ALLOWED_NODES:
+            elif type(node).__name__ not in _ALLOWED_NODES and not _is_safe_date_unit(
+                node
+            ):
                 return self._fail(
                     "UNSUPPORTED_SYNTAX", "SQL construct is not supported"
                 )
