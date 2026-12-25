@@ -120,15 +120,45 @@ _PG_SQLGLOT_DIALECT = "postgres"
 _SAFE_DATE_UNITS = frozenset(
     {"YEAR", "QUARTER", "MONTH", "WEEK", "DAY", "HOUR", "MINUTE", "SECOND"}
 )
+_SAFE_INTERVAL_UNITS = _SAFE_DATE_UNITS | frozenset(
+    {"YEARS", "QUARTERS", "MONTHS", "WEEKS", "DAYS", "HOURS", "MINUTES", "SECONDS"}
+)
 
 
 def _is_safe_date_unit(node: exp.Expression) -> bool:
-    if not isinstance(node, exp.Var) or node.name.upper() not in _SAFE_DATE_UNITS:
+    if not isinstance(node, exp.Var):
         return False
-    return (
+    upper = node.name.upper()
+    if (
         isinstance(node.parent, (exp.TimestampTrunc, exp.DateTrunc))
         and node.arg_key == "unit"
-    ) or (isinstance(node.parent, exp.Extract) and node.arg_key == "this")
+    ) or (isinstance(node.parent, exp.Extract) and node.arg_key == "this"):
+        return upper in _SAFE_DATE_UNITS
+    if isinstance(node.parent, exp.Interval) and node.arg_key == "unit":
+        return upper in _SAFE_INTERVAL_UNITS
+    return False
+
+
+def _is_safe_filter_clause(node: exp.Expression) -> bool:
+    return (
+        isinstance(node, exp.Filter)
+        and isinstance(node.this, exp.AggFunc)
+        and isinstance(node.expression, exp.Where)
+    )
+
+
+def _is_safe_interval(node: exp.Expression) -> bool:
+    return (
+        isinstance(node, exp.Interval)
+        and isinstance(node.this, exp.Literal)
+        and (
+            node.args.get("unit") is None
+            or (
+                isinstance(node.args.get("unit"), exp.Var)
+                and node.args["unit"].name.upper() in _SAFE_INTERVAL_UNITS
+            )
+        )
+    )
 
 
 def _sqlglot_dialect(dialect: str) -> str:
@@ -266,8 +296,11 @@ class SqlValidator:
                     return self._fail(
                         "FORBIDDEN_FUNCTION", "SQL function is not approved"
                     )
-            elif type(node).__name__ not in _ALLOWED_NODES and not _is_safe_date_unit(
-                node
+            elif (
+                type(node).__name__ not in _ALLOWED_NODES
+                and not _is_safe_date_unit(node)
+                and not _is_safe_filter_clause(node)
+                and not _is_safe_interval(node)
             ):
                 return self._fail(
                     "UNSUPPORTED_SYNTAX", "SQL construct is not supported"
