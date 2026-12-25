@@ -164,6 +164,28 @@ function ExecutionDetailsContent({ latest, dialect }: { latest: AgentResponse | 
             <dt className="text-muted-foreground">Fallbacks</dt>
             <dd className="font-mono text-[11px] tabular-nums">{latest.metrics.fallback_count}</dd>
           </div>
+          <div className="flex items-center justify-between gap-2 px-3 py-2">
+            <dt className="text-muted-foreground">Plan cache</dt>
+            <dd className={cn('font-mono text-[11px]', latest.metrics.cache_status === 'plan_hit' || latest.metrics.cache_status === 'coalesced' ? 'text-success' : 'text-muted-foreground')}>
+              {latest.metrics.cache_status === 'plan_hit'
+                ? 'Hit (fresh rows)'
+                : latest.metrics.cache_status === 'coalesced'
+                  ? 'Coalesced (fresh rows)'
+                  : 'Miss'}
+            </dd>
+          </div>
+          {(latest.metrics.skipped_llm_calls ?? 0) > 0 && (
+            <div className="flex items-center justify-between gap-2 px-3 py-2">
+              <dt className="text-muted-foreground">LLM calls skipped</dt>
+              <dd className="font-mono text-[11px] text-success tabular-nums">{latest.metrics.skipped_llm_calls}</dd>
+            </div>
+          )}
+          {latest.metrics.db_acquire_ms != null && (
+            <div className="flex items-center justify-between gap-2 px-3 py-2">
+              <dt className="text-muted-foreground">DB acquire</dt>
+              <dd className="font-mono text-[11px] tabular-nums">{formatNumber(latest.metrics.db_acquire_ms, 1)} ms</dd>
+            </div>
+          )}
         </dl>
 
         {latest.sql && <SqlBlock sql={latest.sql} dialect={dialect} />}
@@ -501,6 +523,14 @@ export function Workspace() {
                         <span>{formatNumber(item.metrics.total_latency_ms)} ms</span>
                         <span>·</span>
                         <span>{item.agent.tool_call_count} tools</span>
+                        {(item.metrics.cache_status === 'plan_hit' || item.metrics.cache_status === 'coalesced') && (
+                          <>
+                            <span>·</span>
+                            <span className="text-success">
+                              {item.metrics.cache_status === 'coalesced' ? 'plan coalesced' : 'plan cached'}
+                            </span>
+                          </>
+                        )}
                         {item.metrics.fallback_count > 0 && (
                           <>
                             <span>·</span>
