@@ -6,6 +6,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { BarChart3, Bookmark, Edit3, Loader2, Play, Plus, Search, Sparkles, Trash2 } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { ResultChart, ResultsTable } from '@/components/query-results'
+import { resolveChartAxes } from '@/lib/charts'
 import { ConfirmDialog } from '@/components/shared/confirm-dialog'
 import { EmptyState } from '@/components/shared/empty-state'
 import { ErrorBanner } from '@/components/shared/error-banner'
@@ -160,8 +161,19 @@ export function SavedQueries() {
   })
 
   const saveVizMutation = useMutation({
-    mutationFn: () =>
-      api.createVisualization({ saved_query_id: vizTarget!.id, title: vizTitle.trim(), chart_type: vizType }),
+    mutationFn: () => {
+      const target = vizTarget!
+      const executed = execResults[target.id]?.result
+      const axes = executed ? resolveChartAxes(executed, null, target.question) : null
+      return api.createVisualization({
+        saved_query_id: target.id,
+        title: vizTitle.trim(),
+        chart_type: vizType,
+        ...(axes && executed && executed.columns.length >= 2 && axes.xIndex !== axes.yIndex
+          ? { config: { x_key: axes.xName, y_key: axes.yName } }
+          : {}),
+      })
+    },
     onSuccess: async () => {
       setVizTarget(null)
       setVizTitle('')
