@@ -67,6 +67,17 @@ AGENT_RESULTS = Counter(
     "datapilot_agent_results_total", "Agent terminal outcomes", ["status"]
 )
 AGENT_REPAIRS = Counter("datapilot_agent_repairs_total", "Agent SQL repair attempts")
+CACHE_EVENTS = Counter(
+    "datapilot_cache_events_total", "Cache access outcomes", ["cache", "outcome"]
+)
+LLM_CALLS_SKIPPED = Counter(
+    "datapilot_llm_calls_skipped_total", "LLM calls avoided by cache", ["cache"]
+)
+DB_ACQUIRE_LATENCY = Histogram(
+    "datapilot_db_acquire_seconds",
+    "Database connection acquisition duration",
+    ["dialect"],
+)
 
 
 def configure() -> None:
@@ -314,6 +325,30 @@ def record_agent(status: str, repairs: int) -> None:
         AGENT_RESULTS.labels(status if status in allowed else "failed").inc()
         if repairs:
             AGENT_REPAIRS.inc(repairs)
+
+
+def record_cache_event(cache: str, outcome: str) -> None:
+    if settings.observability_enabled:
+        safe_cache = cache if cache in {"schema", "query_plan"} else "other"
+        safe_outcome = (
+            outcome
+            if outcome
+            in {"hit", "miss", "evict", "invalidated", "coalesced", "stale_rejected"}
+            else "other"
+        )
+        CACHE_EVENTS.labels(safe_cache, safe_outcome).inc()
+
+
+def record_llm_calls_skipped(cache: str, count: int) -> None:
+    if settings.observability_enabled and count > 0:
+        safe_cache = cache if cache in {"query_plan"} else "other"
+        LLM_CALLS_SKIPPED.labels(safe_cache).inc(count)
+
+
+def record_db_acquire(dialect: str, duration_seconds: float) -> None:
+    if settings.observability_enabled and duration_seconds >= 0:
+        safe_dialect = dialect if dialect in {"sqlite", "postgresql"} else "other"
+        DB_ACQUIRE_LATENCY.labels(safe_dialect).observe(duration_seconds)
 
 
 def metrics_payload() -> tuple[bytes, str]:
