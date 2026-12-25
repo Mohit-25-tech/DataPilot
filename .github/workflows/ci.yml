@@ -33,8 +33,10 @@ jobs:
         run: ruff format --check app tests
       - name: Ruff lint
         run: ruff check app tests
+      - name: Initialize Chinook SQLite (SHA-256 verified)
+        run: python scripts/setup_database.py
       - name: Pytest
-        run: pytest -q -p no:cacheprovider
+        run: python -m pytest -q -p no:cacheprovider
 
   frontend:
     name: Frontend (Typecheck + Lint + Vitest + Build)
