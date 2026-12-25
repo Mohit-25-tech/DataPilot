@@ -1,0 +1,105 @@
+name: Deploy EC2 (Manual)
+
+# Strictly manual deployment, disabled until AWS_DEPLOY_ENABLED == 'true'
+# and Phase 14B infrastructure (EC2, SSM, IAM, ECR, DNS) is provisioned.
+# Uses AWS OIDC + SSM SendCommand — SSH port 22 stays closed publicly.
+on:
+  workflow_dispatch:
+    inputs:
+      image_tag:
+        description: "Immutable Git SHA image tag in ECR to deploy (or roll back to)"
+        required: true
+        type: string
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-south-1
+
+jobs:
+  deploy:
+    name: Deploy to EC2 via SSM (OIDC)
+    if: ${{ vars.AWS_DEPLOY_ENABLED == 'true' }}
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - name: Validate image tag format
+        env:
+          TAG: ${{ inputs.image_tag }}
+        run: |
+          if ! [[ "$TAG" =~ ^[0-9a-f]{7,40}$ ]]; then
+            echo "image_tag must be a lowercase hex Git SHA (7-40 chars)." >&2
+            exit 1
+          fi
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_GITHUB_OIDC_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Trigger EC2 deploy via AWS Systems Manager
+        env:
+          INSTANCE_ID: ${{ secrets.AWS_EC2_INSTANCE_ID }}
+          BACKEND_REPO: ${{ vars.ECR_BACKEND_REPO || 'datapilot-backend' }}
+          FRONTEND_REPO: ${{ vars.ECR_FRONTEND_REPO || 'datapilot-frontend' }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          REGISTRY="${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          BACKEND_IMAGE="${REGISTRY}/${BACKEND_REPO}:${IMAGE_TAG}"
+          FRONTEND_IMAGE="${REGISTRY}/${FRONTEND_REPO}:${IMAGE_TAG}"
+
+          python3 - "$REGISTRY" "$BACKEND_IMAGE" "$FRONTEND_IMAGE" "$AWS_REGION" <<'PY' > /tmp/ssm-params.json
+          import json, sys
+          registry, backend_img, frontend_img, region = sys.argv[1:5]
+          commands = [
+              "set -euo pipefail",
+              f"aws ecr get-login-password --region {region} | docker login --username AWS --password-stdin {registry}",
+              "cd /opt/datapilot",
+              "PREV_BACKEND=$(grep '^BACKEND_IMAGE=' env/deploy.env | cut -d= -f2- || true)",
+              "PREV_FRONTEND=$(grep '^FRONTEND_IMAGE=' env/deploy.env | cut -d= -f2- || true)",
+              "echo \"Previous images: ${PREV_BACKEND} | ${PREV_FRONTEND}\"",
+              f"sed -i 's|^BACKEND_IMAGE=.*|BACKEND_IMAGE={backend_img}|' env/deploy.env",
+              f"sed -i 's|^FRONTEND_IMAGE=.*|FRONTEND_IMAGE={frontend_img}|' env/deploy.env",
+              "docker compose --env-file env/deploy.env -f docker-compose.prod.yml pull",
+              "docker compose --env-file env/deploy.env -f docker-compose.prod.yml up -d --remove-orphans",
+              "for i in $(seq 1 30); do "
+              "b=$(docker inspect --format '{{.State.Health.Status}}' datapilot-backend 2>/dev/null || echo starting); "
+              "f=$(docker inspect --format '{{.State.Health.Status}}' datapilot-frontend 2>/dev/null || echo starting); "
+              "if [ \"$b\" = \"healthy\" ] && [ \"$f\" = \"healthy\" ]; then break; fi; "
+              "if [ \"$i\" -eq 30 ]; then "
+              "echo \"Health check failed (backend=$b frontend=$f). Roll back using prior tag.\" >&2; "
+              "docker compose --env-file env/deploy.env -f docker-compose.prod.yml ps >&2; "
+              "exit 1; fi; sleep 3; done",
+              "docker compose --env-file env/deploy.env -f docker-compose.prod.yml ps",
+              "docker image prune -f --filter 'until=168h'",
+          ]
+          print(json.dumps({"commands": commands}))
+          PY
+
+          CMD_ID=$(aws ssm send-command \
+            --region "$AWS_REGION" \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name "AWS-RunShellScript" \
+            --comment "DataPilot deploy ${IMAGE_TAG}" \
+            --parameters file:///tmp/ssm-params.json \
+            --query "Command.CommandId" \
+            --output text)
+
+          echo "SSM Command ID: ${CMD_ID}"
+          aws ssm wait command-executed \
+            --region "$AWS_REGION" \
+            --command-id "$CMD_ID" \
+            --instance-id "$INSTANCE_ID"
+          aws ssm get-command-invocation \
+            --region "$AWS_REGION" \
+            --command-id "$CMD_ID" \
+            --instance-id "$INSTANCE_ID" \
+            --query "{Status:Status,StdOut:StandardOutputContent,StdErr:StandardErrorContent}"

@@ -1,0 +1,50 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "EcrAuthToken",
+      "Effect": "Allow",
+      "Action": ["ecr:GetAuthorizationToken"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "EcrPullDataPilotImages",
+      "Effect": "Allow",
+      "Action": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:GetDownloadUrlForLayer"
+      ],
+      "Resource": [
+        "arn:aws:ecr:ap-south-1:<ACCOUNT_ID>:repository/datapilot-backend",
+        "arn:aws:ecr:ap-south-1:<ACCOUNT_ID>:repository/datapilot-frontend"
+      ]
+    },
+    {
+      "Sid": "CloudWatchLogsDataPilot",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:PutLogEvents",
+        "logs:PutRetentionPolicy",
+        "logs:DescribeLogStreams"
+      ],
+      "Resource": [
+        "arn:aws:logs:ap-south-1:<ACCOUNT_ID>:log-group:/datapilot/prod/*",
+        "arn:aws:logs:ap-south-1:<ACCOUNT_ID>:log-group:/datapilot/prod/*:*"
+      ]
+    },
+    {
+      "Sid": "CloudWatchMetricsDataPilot",
+      "Effect": "Allow",
+      "Action": ["cloudwatch:PutMetricData"],
+      "Resource": "*",
+      "Condition": {
+        "StringEquals": {
+          "cloudwatch:namespace": "DataPilot/EC2"
+        }
+      }
+    }
+  ]
+}

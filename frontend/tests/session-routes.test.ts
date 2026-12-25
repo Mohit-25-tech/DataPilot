@@ -61,3 +61,13 @@ it('ends the cookie session on logout', async () => {
   expect(response.status).toBe(303)
   expect(response.headers.get('location')).toBe('http://localhost:3001/')
 })
+
+it('uses forwarded HTTPS origin headers on auth callback behind a reverse proxy', async () => {
+  const response = await callback(new NextRequest('http://127.0.0.1:3001/auth/callback?code=valid', {
+    headers: {
+      'x-forwarded-proto': 'https',
+      'x-forwarded-host': 'app.example.com',
+    },
+  }))
+  expect(response.headers.get('location')).toBe('https://app.example.com/app')
+})

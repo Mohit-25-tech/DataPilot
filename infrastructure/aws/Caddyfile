@@ -1,0 +1,41 @@
+{
+	email {$ACME_EMAIL}
+}
+
+{$APP_DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+
+	# Keep internal operational/API schema paths off the public internet.
+	@blocked path /metrics /docs /docs/* /redoc /openapi.json
+	respond @blocked 404
+
+	# Limit upload body size at the edge (matches Next.js proxy guardrails).
+	request_body {
+		max_size 64KB
+	}
+
+	reverse_proxy frontend:3001 {
+		flush_interval -1
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-Host {host}
+		transport http {
+			dial_timeout 10s
+			read_timeout 120s
+			write_timeout 120s
+		}
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}
