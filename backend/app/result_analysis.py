@@ -62,9 +62,7 @@ _NON_ADDITIVE_ANON_FUNCS = frozenset(
         "QUANTILE",
     }
 )
-_GENERIC_CAT_LABELS = frozenset(
-    {"name", "title", "label", "value", "item", "entity", "category_name"}
-)
+_GENERIC_CAT_LABELS = frozenset({"name", "title", "label", "value", "item", "entity"})
 _PERCENT_NAME = re.compile(r"(^|_)(pct|percent|percentage)($|_)|\(%|\b%\b", re.I)
 _DURATION_MS = re.compile(
     r"(^|_)(milliseconds|duration_ms|length_ms|elapsed_ms|time_ms|ms)$|"
@@ -520,7 +518,10 @@ def _entity_noun_for_category(
     """Resolve a human-friendly singular entity noun without hardcoding schemas."""
     label_low = cat_col.label.strip().lower()
     if label_low not in _GENERIC_CAT_LABELS:
-        return _singular_entity(label_low.replace("billing ", ""))
+        cleaned = label_low.replace("billing ", "")
+        cleaned = re.sub(r"\s+(?:name|title|label)$", "", cleaned).strip()
+        if cleaned:
+            return _singular_entity(cleaned)
     src_table = meta.col_source_tables.get(cat_col.name.lower())
     if src_table:
         return _singular_entity(src_table)
@@ -1138,10 +1139,24 @@ def _analyze_categorical(
         else f"Across {len(ranked_desc)} {entity_plural}"
     )
     if len(ties) > 1:
-        answer = (
-            f"{scope_prefix}, {len(ties)} {entity_plural} tied for highest "
-            f"{measure_col.label.lower()} at {top_fmt}: {', '.join(ties[:3])}."
-        )
+        tie_preview = ", ".join(ties[:3])
+        if len(ties) > 3:
+            tie_preview += f" (+{len(ties) - 3} more)"
+        if len(ties) == len(ranked_desc):
+            all_prefix = (
+                f"All {len(ties)} returned {entity_plural}"
+                if (meta.has_limit or rows.truncated)
+                else f"All {len(ties)} {entity_plural}"
+            )
+            answer = (
+                f"{all_prefix} tied for highest {measure_col.label.lower()} "
+                f"at {top_fmt}: {tie_preview}."
+            )
+        else:
+            answer = (
+                f"{scope_prefix}, {len(ties)} tied for highest "
+                f"{measure_col.label.lower()} at {top_fmt}: {tie_preview}."
+            )
     elif is_detail:
         extra_str = f" ({', '.join(top_extras[:2])})" if top_extras else ""
         if is_duration:

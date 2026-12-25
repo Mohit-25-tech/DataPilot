@@ -12,6 +12,20 @@ Use explicit column names, appropriate joins, filters, aggregation, and grouping
 When ranking, ordering, or comparing records (e.g. longest, highest, lowest, top N,
 most), include the relevant numeric measure column in the SELECT list alongside the
 descriptive labels unless the user explicitly asks to omit it. Never use SELECT *.
+For analytical correctness:
+- Prevent join fan-out: do not SUM or COUNT parent-table rows/measures after joining
+  to a 1-to-many child table without pre-aggregating in a CTE or using COUNT(DISTINCT).
+- When breaking down a filtered event/status across all groups or categories, LEFT JOIN
+  from the dimension table and wrap conditional counts or sums in COALESCE(..., 0) so
+  groups with zero matching events are preserved as 0 instead of dropped or NULL.
+- After a LEFT JOIN to an optional event table, count the matched event column (e.g.
+  COUNT(right.id)) or use COUNT(left.id) FILTER (WHERE right.id IS NOT NULL) —
+  never COUNT(left.id), which counts unmatched rows too.
+- For percentages and rates, use decimal division (100.0 * numerator) with
+  NULLIF(denominator, 0) and ROUND(..., 2), wrapping conditional numerators in
+  COALESCE(..., 0) to avoid division by zero and NULL rates.
+- Use standard CASE WHEN ... THEN ... ELSE 0 END or aggregate FILTER (WHERE ...) for
+  conditional aggregation.
 The SQL must be one SELECT statement (a WITH query is allowed if it ends in SELECT).
 Never generate statements that modify data or schema, or multiple statements.
 If the question cannot be answered from the schema, return status cannot_answer,

@@ -102,6 +102,10 @@ function ExecutionDetailsContent({ latest, dialect }: { latest: AgentResponse | 
     ...latest.agent.trace.filter(item => item.node !== 'llm_attempt').map(item => item.duration_ms),
   )
 
+  const isVerifiedNoLlm =
+    (latest.metrics.cache_status === 'plan_hit' || latest.metrics.cache_status === 'coalesced') &&
+    latest.metrics.provider_attempts.length === 0
+
   return (
     <Tabs defaultValue="summary" className="w-full">
       <TabsList className="w-full">
@@ -120,7 +124,7 @@ function ExecutionDetailsContent({ latest, dialect }: { latest: AgentResponse | 
           <div className="bg-card p-3">
             <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Provider</div>
             <div className="mt-1 truncate text-sm font-semibold">
-              {latest.metrics.provider_attempts.at(-1)?.provider || 'Not used'}
+              {isVerifiedNoLlm ? 'Not used (cache)' : latest.metrics.provider_attempts.at(-1)?.provider || 'Not used'}
             </div>
           </div>
         </div>
@@ -132,7 +136,9 @@ function ExecutionDetailsContent({ latest, dialect }: { latest: AgentResponse | 
           </div>
           <div className="flex items-center justify-between gap-2 px-3 py-2">
             <dt className="text-muted-foreground">Model</dt>
-            <dd className="max-w-[160px] truncate font-mono text-[11px]">{latest.metrics.model_identifier || 'Unavailable'}</dd>
+            <dd className="max-w-[160px] truncate font-mono text-[11px]">
+              {latest.metrics.model_identifier || (isVerifiedNoLlm ? 'Not required' : 'Unavailable')}
+            </dd>
           </div>
           <div className="flex items-center justify-between gap-2 px-3 py-2">
             <dt className="text-muted-foreground">Tokens in / out</dt>
@@ -143,7 +149,11 @@ function ExecutionDetailsContent({ latest, dialect }: { latest: AgentResponse | 
           <div className="flex items-center justify-between gap-2 px-3 py-2">
             <dt className="text-muted-foreground">Estimated cost</dt>
             <dd className="font-mono text-[11px] tabular-nums">
-              {latest.metrics.estimated_cost_usd == null ? 'Unavailable' : `$${latest.metrics.estimated_cost_usd}`}
+              {latest.metrics.estimated_cost_usd != null
+                ? `$${latest.metrics.estimated_cost_usd}`
+                : isVerifiedNoLlm
+                  ? '$0.00'
+                  : 'Unavailable'}
             </dd>
           </div>
           <div className="flex items-center justify-between gap-2 px-3 py-2">
