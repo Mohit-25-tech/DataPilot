@@ -423,3 +423,258 @@ def test_dp005_natural_entities_duration_label_and_unambiguous_comparison():
     )
     zcomp = next(i for i in zero_runner.insights if i.type == "comparison")
     assert "%" not in zcomp.description
+
+
+def test_primary_metric_selection_multi_column_rate_and_reordered_columns():
+    from app.workspace_store import ChartConfig
+
+    sample_rows_orders = [
+        ["Books & Media", 1500, 500, Decimal("33.33")],
+        ["Home & Kitchen", 1500, 500, Decimal("33.33")],
+        ["Apparel", 1500, 0, Decimal("0.00")],
+    ]
+    sql_orders = (
+        "SELECT c.name AS category, COUNT(DISTINCT o.id) AS total_orders, "
+        "COUNT(DISTINCT r.order_id) AS returned_orders, "
+        "ROUND(100.0 * COUNT(DISTINCT r.order_id) / "
+        "NULLIF(COUNT(DISTINCT o.id), 0), 2) AS return_rate_pct "
+        "FROM categories c GROUP BY c.name"
+    )
+    col_orders = [
+        (
+            ["category", "total_orders", "returned_orders", "return_rate_pct"],
+            [0, 1, 2, 3],
+        ),
+        (
+            ["category", "return_rate_pct", "total_orders", "returned_orders"],
+            [0, 3, 1, 2],
+        ),
+        (
+            ["return_rate_pct", "total_orders", "returned_orders", "category"],
+            [3, 1, 2, 0],
+        ),
+        (
+            ["total_orders", "returned_orders", "category", "return_rate_pct"],
+            [1, 2, 0, 3],
+        ),
+    ]
+    for cols, perm in col_orders:
+        reordered_data = [[row[i] for i in perm] for row in sample_rows_orders]
+        res = analyze_query_result(
+            "What is the return rate by category? [Refinements: Order-based.]",
+            sql_orders,
+            _rows(cols, reordered_data),
+            dialect="postgresql",
+        )
+        assert res.recommended_chart.x_key == "category"
+        assert res.recommended_chart.y_key == "return_rate_pct"
+        assert "33.33%" in res.answer
+        assert "0%" in " ".join(i.description for i in res.insights)
+        assert "1,500" not in res.answer
+        assert "4,500" not in res.answer
+        assert "pie" not in res.recommended_chart.compatible_types
+        assert not any(i.type == "distribution" for i in res.insights)
+        assert not any(k.label.lower() == "total" for k in res.kpis)
+        assert any(k.unit == "percent" for k in res.kpis)
+        assert any("non-additive" in w.lower() for w in res.warnings)
+
+    # Contextual quantity-based refinement must NOT pick total_quantity.
+    qty_res = analyze_query_result(
+        "What is the return rate by category? [Refinements: Quantity-based.]",
+        (
+            "SELECT category, SUM(qty) AS total_quantity, "
+            "SUM(CASE WHEN returned THEN qty ELSE 0 END) AS returned_quantity, "
+            "ROUND(100.0 * SUM(CASE WHEN returned THEN qty ELSE 0 END) "
+            "/ NULLIF(SUM(qty), 0), 2) AS return_rate_pct FROM t GROUP BY category"
+        ),
+        _rows(
+            ["category", "total_quantity", "returned_quantity", "return_rate_pct"],
+            [
+                ["Home & Kitchen", 4500, 1500, Decimal("33.33")],
+                ["Books & Media", 3000, 1000, Decimal("33.33")],
+                ["Apparel", 3000, 0, Decimal("0.00")],
+            ],
+        ),
+        dialect="postgresql",
+    )
+    assert qty_res.recommended_chart.y_key == "return_rate_pct"
+    assert "4,500" not in qty_res.answer
+    assert "33.33%" in qty_res.answer
+    assert "percentage points" in " ".join(
+        i.description for i in qty_res.insights
+    ) or any("tied" in i.description.lower() for i in qty_res.insights)
+
+    # Generic non-e-commerce rate with aliased division (no "pct" in column name).
+    generic_rate = analyze_query_result(
+        "What is the conversion rate by channel?",
+        (
+            "SELECT channel, COUNT(*) AS sessions, SUM(converted) AS conversions, "
+            "ROUND(100.0 * SUM(converted) / NULLIF(COUNT(*), 0), 2) AS conv_ratio "
+            "FROM events GROUP BY channel"
+        ),
+        _rows(
+            ["channel", "sessions", "conversions", "conv_ratio"],
+            [
+                ["Organic", 1000, 120, Decimal("12.0")],
+                ["Paid", 800, 40, Decimal("5.0")],
+            ],
+        ),
+        dialect="postgresql",
+    )
+    assert generic_rate.recommended_chart.y_key == "conv_ratio"
+    assert "pie" not in generic_rate.recommended_chart.compatible_types
+    assert any("non-additive" in w.lower() for w in generic_rate.warnings)
+
+    # Explicit percent alias uses "percentage points" phrasing (never % of %).
+    pct_spread = analyze_query_result(
+        "What is the conversion rate by channel?",
+        (
+            "SELECT channel, COUNT(*) AS sessions, "
+            "ROUND(100.0 * SUM(converted) / NULLIF(COUNT(*), 0), 2) AS conv_rate_pct "
+            "FROM events GROUP BY channel"
+        ),
+        _rows(
+            ["channel", "sessions", "conv_rate_pct"],
+            [["Organic", 1000, Decimal("12.0")], ["Paid", 800, Decimal("5.0")]],
+        ),
+        dialect="postgresql",
+    )
+    assert pct_spread.recommended_chart.y_key == "conv_rate_pct"
+    assert any("7.00 percentage points" in i.description for i in pct_spread.insights)
+
+    # Time-series multi-column rate selects the rate column, not raw counts.
+    ts_rate = analyze_query_result(
+        "Show monthly error rate",
+        (
+            "SELECT month, COUNT(*) AS requests, SUM(errs) AS errors, "
+            "ROUND(100.0 * SUM(errs) / NULLIF(COUNT(*), 0), 2) AS error_rate_pct "
+            "FROM logs GROUP BY month ORDER BY month"
+        ),
+        _rows(
+            ["month", "requests", "errors", "error_rate_pct"],
+            [["2025-01", 500, 10, 2.0], ["2025-02", 600, 6, 1.0]],
+        ),
+    )
+    assert ts_rate.pattern == "time_series"
+    assert ts_rate.recommended_chart.y_key == "error_rate_pct"
+
+    # ChartConfig accepts optional x_key/y_key and still rejects unknown keys.
+    cfg = ChartConfig(x_key="category", y_key="return_rate_pct")
+    assert cfg.x_key == "category"
+    assert cfg.y_key == "return_rate_pct"
+
+
+def test_primary_metric_selection_additive_average_and_ambiguous():
+    rev = analyze_query_result(
+        "Show total revenue by category",
+        (
+            "SELECT category, COUNT(*) AS order_count, SUM(amount_usd) AS revenue_usd "
+            "FROM t GROUP BY category"
+        ),
+        _rows(
+            ["category", "order_count", "revenue_usd"],
+            [["Tech", 10, 500.0], ["Books", 20, 200.0]],
+        ),
+    )
+    assert rev.recommended_chart.y_key == "revenue_usd"
+    assert any(k.label.lower() == "total" for k in rev.kpis)
+    assert "$500.00" in rev.answer
+
+    cnt = analyze_query_result(
+        "How many customers are in each country?",
+        (
+            "SELECT country, SUM(spend_usd) AS total_spend_usd, "
+            "COUNT(*) AS customer_count FROM t GROUP BY country"
+        ),
+        _rows(
+            ["country", "total_spend_usd", "customer_count"],
+            [["USA", 500.0, 13], ["Canada", 900.0, 8]],
+        ),
+    )
+    assert cnt.recommended_chart.y_key == "customer_count"
+    assert "USA" in cnt.answer
+
+    avg_res = analyze_query_result(
+        "Show average invoice total by country",
+        (
+            "SELECT country, COUNT(*) AS invoice_count, "
+            "ROUND(AVG(total), 2) AS avg_invoice_total FROM t GROUP BY country"
+        ),
+        _rows(
+            ["country", "invoice_count", "avg_invoice_total"],
+            [["Chile", 10, 6.66], ["USA", 90, 5.74]],
+        ),
+    )
+    assert avg_res.recommended_chart.y_key == "avg_invoice_total"
+    assert "pie" not in avg_res.recommended_chart.compatible_types
+    assert not any(k.label.lower() == "total" for k in avg_res.kpis)
+
+    # Ambiguous/neutral question falls back deterministically to legacy order.
+    ambig = analyze_query_result(
+        "Show category metrics",
+        (
+            "SELECT category, COUNT(*) AS total_orders, "
+            "SUM(amount_usd) AS total_revenue_usd FROM t GROUP BY category"
+        ),
+        _rows(
+            ["category", "total_orders", "total_revenue_usd"],
+            [["Tech", 10, 500.0], ["Books", 20, 200.0]],
+        ),
+    )
+    assert ambig.recommended_chart.y_key == "total_orders"
+
+
+def test_event_level_quantity_rate_assumption_disclosure():
+    # Parent/event-level LEFT JOIN + conditional SUM(quantity) triggers disclosure.
+    event_level_sql = (
+        "WITH grp AS ("
+        "  SELECT c.name AS category, SUM(li.quantity) AS total_quantity, "
+        "  SUM(CASE WHEN ev.id IS NOT NULL THEN li.quantity ELSE 0 END) "
+        "AS returned_qty "
+        "  FROM categories c JOIN lines li ON c.id = li.category_id "
+        "  JOIN events e ON li.event_id = e.id "
+        "  LEFT JOIN outcomes ev ON e.id = ev.event_id "
+        "  GROUP BY c.name"
+        ") SELECT category, total_quantity, returned_qty, "
+        "ROUND(100.0 * returned_qty / NULLIF(total_quantity, 0), 2) AS return_rate_pct "
+        "FROM grp"
+    )
+    res_qty = analyze_query_result(
+        "What is the return rate by category? [Refinements: Quantity-based.]",
+        event_level_sql,
+        _rows(
+            ["category", "total_quantity", "returned_qty", "return_rate_pct"],
+            [["A", 100, 20, Decimal("20.0")], ["B", 100, 0, Decimal("0.0")]],
+        ),
+        dialect="postgresql",
+    )
+    assert any("partial returns" in w.lower() for w in res_qty.warnings)
+    assert any("event-level join" in w.lower() for w in res_qty.warnings)
+
+    # Line-item-level LEFT JOIN (order_item_id) must NOT trigger the warning.
+    item_level_sql = event_level_sql.replace(
+        "LEFT JOIN outcomes ev ON e.id = ev.event_id",
+        "LEFT JOIN outcomes ev ON li.id = ev.order_item_id",
+    )
+    res_item = analyze_query_result(
+        "What is the return rate by category? [Refinements: Quantity-based.]",
+        item_level_sql,
+        _rows(
+            ["category", "total_quantity", "returned_qty", "return_rate_pct"],
+            [["A", 100, 20, Decimal("20.0")], ["B", 100, 0, Decimal("0.0")]],
+        ),
+        dialect="postgresql",
+    )
+    assert not any("partial returns" in w.lower() for w in res_item.warnings)
+
+    # Order-based rate query must NOT trigger the quantity warning.
+    res_order = analyze_query_result(
+        "What is the return rate by category? [Refinements: Order-based.]",
+        event_level_sql,
+        _rows(
+            ["category", "total_quantity", "returned_qty", "return_rate_pct"],
+            [["A", 100, 20, Decimal("20.0")], ["B", 100, 0, Decimal("0.0")]],
+        ),
+        dialect="postgresql",
+    )
+    assert not any("partial returns" in w.lower() for w in res_order.warnings)
