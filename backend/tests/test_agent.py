@@ -416,8 +416,9 @@ def test_graph_limit_and_total_timeout_cleanup(database, monkeypatch):
     assert slow.closed
 
 
-def test_provider_timeout_and_request_isolation(database):
+def test_provider_timeout_and_request_isolation(database, monkeypatch):
     _path, engine = database
+    monkeypatch.setattr(settings, "query_plan_cache_enabled", False)
 
     class TimeoutModel(FakeModel):
         async def generate_structured(self, prompt, response_schema):
