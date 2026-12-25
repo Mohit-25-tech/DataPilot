@@ -29,6 +29,7 @@ from app.connection_store import (
     record_connection_status,
     update_connection,
 )
+from app.conversation_context import conversation_store
 from app.observability import record_connection_test
 from app.query_plan_cache import query_plan_cache
 
@@ -268,10 +269,11 @@ def update_user_connection(
         updated = update_connection(user.id, conn_uuid, request)
         if updated is None:
             raise HTTPException(status_code=404, detail="Connection not found")
-        # Retire stale pools, cached schemas, and cached query plans immediately.
+        # Retire stale pools, cached schemas, query plans, and conversation context.
         pool_manager.dispose_connection(user.id, conn_uuid)
         schema_cache.invalidate(user.id, conn_uuid)
         query_plan_cache.invalidate(user.id, conn_uuid)
+        conversation_store.invalidate_connection(user.id, conn_uuid)
         return updated
     except ConnectionSecurityError as exc:
         raise _security_http_error(exc) from exc
@@ -309,4 +311,5 @@ def delete_user_connection(
     pool_manager.dispose_connection(user.id, conn_uuid)
     schema_cache.invalidate(user.id, conn_uuid)
     query_plan_cache.invalidate(user.id, conn_uuid)
+    conversation_store.invalidate_connection(user.id, conn_uuid)
     return Response(status_code=204)
