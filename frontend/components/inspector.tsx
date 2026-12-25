@@ -203,7 +203,12 @@ export function Inspector() {
                   <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
                   Model:{' '}
                   <strong className="font-mono font-medium text-foreground">
-                    {response.metrics.model_identifier || 'Unavailable'}
+                    {response.metrics.model_identifier ||
+                      ((response.metrics.cache_status === 'plan_hit' ||
+                        response.metrics.cache_status === 'coalesced') &&
+                      response.metrics.provider_attempts.length === 0
+                        ? 'Not required'
+                        : 'Unavailable')}
                   </strong>
                 </span>
                 {response.validation && (
