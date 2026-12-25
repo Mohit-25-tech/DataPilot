@@ -18,8 +18,8 @@ from app.core.config import settings
 from app.observability import record_cache_event
 
 _WHITESPACE_RE = re.compile(r"\s+")
-# Bump when SQL prompt, validator, or semantic checks change to invalidate old plans.
-PLAN_CACHE_VERSION = 3
+# Bump when SQL prompt, validator, semantic, or context resolution changes.
+PLAN_CACHE_VERSION = 5
 
 # (owner, connection, credential_version, dialect, norm_question, schema_fp, policy_fp)
 QueryPlanCacheKey = tuple[str, str, int, str, str, str, str]
