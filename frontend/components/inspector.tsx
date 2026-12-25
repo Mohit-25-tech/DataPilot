@@ -219,6 +219,41 @@ export function Inspector() {
                     </strong>
                   </span>
                 )}
+                {response.metrics.cache_status && (
+                  <span className="inline-flex items-center gap-1.5">
+                    Plan cache:{' '}
+                    <strong
+                      className={cn(
+                        'font-mono font-medium',
+                        response.metrics.cache_status === 'plan_hit' || response.metrics.cache_status === 'coalesced'
+                          ? 'text-success'
+                          : 'text-foreground',
+                      )}
+                    >
+                      {response.metrics.cache_status === 'plan_hit'
+                        ? 'Hit (fresh execution)'
+                        : response.metrics.cache_status === 'coalesced'
+                          ? 'Coalesced (fresh execution)'
+                          : 'Miss'}
+                    </strong>
+                  </span>
+                )}
+                {(response.metrics.skipped_llm_calls ?? 0) > 0 && (
+                  <span className="inline-flex items-center gap-1.5">
+                    LLM calls skipped:{' '}
+                    <strong className="font-mono font-medium text-success tabular-nums">
+                      {response.metrics.skipped_llm_calls}
+                    </strong>
+                  </span>
+                )}
+                {response.metrics.db_acquire_ms != null && (
+                  <span className="inline-flex items-center gap-1.5">
+                    DB acquire:{' '}
+                    <strong className="font-mono font-medium text-foreground tabular-nums">
+                      {formatNumber(response.metrics.db_acquire_ms, 1)} ms
+                    </strong>
+                  </span>
+                )}
               </div>
             </section>
 
