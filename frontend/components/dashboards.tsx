@@ -389,7 +389,22 @@ export function Dashboards() {
                       ) : item.chart_type === 'table' ? (
                         <ResultsTable result={live.result} />
                       ) : (
-                        <ResultChart kind={item.chart_type} result={live.result} />
+                        <ResultChart
+                          kind={item.chart_type}
+                          result={live.result}
+                          question={item.question}
+                          recommendation={
+                            item.config?.x_key || item.config?.y_key
+                              ? {
+                                  type: item.chart_type,
+                                  x_key: item.config.x_key ?? null,
+                                  y_key: item.config.y_key ?? null,
+                                  reason: '',
+                                  compatible_types: [],
+                                }
+                              : null
+                          }
+                        />
                       )
                     ) : (
                       <div className="p-4">
