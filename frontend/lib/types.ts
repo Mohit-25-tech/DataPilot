@@ -45,7 +45,20 @@ export interface AgentResponse {
   result: QueryRows | null
   analysis?: AnalyticalSummary | null
   agent: { retry_count: number; tool_call_count: number; trace: AgentTrace[] }
-  metrics: { total_latency_ms: number; input_tokens: number | null; output_tokens: number | null; model_identifier: string | null; provider_attempts: ProviderAttempt[]; fallback_count: number; estimated_cost_usd: string | null }
+  metrics: {
+    total_latency_ms: number
+    input_tokens: number | null
+    output_tokens: number | null
+    model_identifier: string | null
+    provider_attempts: ProviderAttempt[]
+    fallback_count: number
+    estimated_cost_usd: string | null
+    cache_status?: 'miss' | 'plan_hit' | 'coalesced'
+    cache_type?: 'query_plan' | null
+    skipped_llm_calls?: number
+    db_acquire_ms?: number | null
+    schema_cache_hit?: boolean | null
+  }
 }
 export interface DatabaseHealth { status: string; database_type: string | null; available: boolean }
 export interface AccountProfile {
@@ -236,6 +249,15 @@ export interface MetricsSummary {
   mcpAverageLatencyMs: number | null
   sqlTimeouts: number
   agentOutcomes?: Record<string, number>
+  cacheStats?: {
+    planHits: number
+    planMisses: number
+    planCoalesced: number
+    planStaleRejected: number
+    schemaHits: number
+    schemaMisses: number
+    llmCallsSkipped: number
+  }
   uptimeScope: string
 }
 export interface EvaluationSummary {

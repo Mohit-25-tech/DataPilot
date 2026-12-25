@@ -133,6 +133,22 @@ class Settings(BaseSettings):
     agent_mcp_transport: Literal["inprocess", "stdio"] = Field(
         default="inprocess", validation_alias="AGENT_MCP_TRANSPORT"
     )
+    # Phase 13F.1: Bounded, owner-isolated schema and query-plan caches.
+    schema_cache_ttl_seconds: float = Field(
+        default=300.0, gt=0, le=3600, validation_alias="SCHEMA_CACHE_TTL_SECONDS"
+    )
+    schema_cache_max_entries: int = Field(
+        default=64, ge=4, le=512, validation_alias="SCHEMA_CACHE_MAX_ENTRIES"
+    )
+    query_plan_cache_enabled: bool = Field(
+        default=True, validation_alias="QUERY_PLAN_CACHE_ENABLED"
+    )
+    query_plan_cache_ttl_seconds: float = Field(
+        default=900.0, gt=0, le=86400, validation_alias="QUERY_PLAN_CACHE_TTL_SECONDS"
+    )
+    query_plan_cache_max_entries: int = Field(
+        default=256, ge=16, le=4096, validation_alias="QUERY_PLAN_CACHE_MAX_ENTRIES"
+    )
     observability_enabled: bool = Field(
         default=True, validation_alias="OBSERVABILITY_ENABLED"
     )

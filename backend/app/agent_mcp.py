@@ -44,6 +44,7 @@ class AgentMCPClient:
         connection_id: str | None = None,
         owner_id: str | None = None,
         transport: str | None = None,
+        context: Any | None = None,
     ) -> None:
         self._client: Client | None = None
         self._schemas: dict[str, dict[str, Any]] = {}
@@ -51,6 +52,7 @@ class AgentMCPClient:
         self._connection_id = connection_id
         self._owner_id = owner_id
         self._transport = transport or settings.agent_mcp_transport
+        self._context = context
         self._scope_cm: Any = None
 
     async def __aenter__(self) -> "AgentMCPClient":
@@ -58,7 +60,7 @@ class AgentMCPClient:
             from app.mcp_server import server
 
             self._scope_cm = server.connection_scope(
-                self._connection_id, self._owner_id
+                self._connection_id, self._owner_id, context=self._context
             )
             self._scope_cm.__enter__()
             client = Client(

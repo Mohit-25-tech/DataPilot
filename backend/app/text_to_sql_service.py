@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.analytics_context import AnalyticsContext
+from app.analytics_context import AnalyticsContext, demo_context
 from app.database import DatabaseConfigurationError, get_engine
 from app.database_schemas import SchemaResponse
 from app.llm import GenerationFailure, LLMProvider
@@ -17,7 +17,6 @@ from app.llm_router import LLMRouter
 from app.query_schemas import QueryGenerationRequest, QueryGenerationResponse
 from app.schema_access import filter_schema
 from app.schema_context import build_schema_context
-from app.schema_service import SchemaService
 from app.sql_policy import SqlPolicy, policy_for_schema
 from app.text_to_sql_prompt import make_prompt
 
@@ -106,6 +105,6 @@ def get_text_to_sql_service(
             policy_factory=context.policy,
         )
     return TextToSqlService(
-        schema_loader=lambda: SchemaService(get_engine()).schema(),
+        schema_loader=demo_context(engine_factory=get_engine).load_schema,
         provider=LLMRouter("sql"),
     )

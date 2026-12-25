@@ -7,13 +7,12 @@ from time import perf_counter
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.analytics_context import AnalyticsContext
+from app.analytics_context import AnalyticsContext, demo_context
 from app.core.config import settings
 from app.database import DatabaseConfigurationError, get_engine
 from app.database_schemas import SchemaResponse
 from app.query_execution import GuardrailRejected, QueryExecutionService
 from app.query_schemas import QueryGenerationRequest
-from app.schema_service import SchemaService
 from app.security_schemas import AnalyticsResponse, ValidationResult
 from app.sql_policy import SqlPolicy, policy_for_schema
 from app.sql_validator import SqlValidator
@@ -44,7 +43,7 @@ async def validate_sql(
     if context is not None and not context.is_demo:
         return await validate_sql_with_loader(sql, context.load_schema, context.policy)
     return await validate_sql_with_loader(
-        sql, lambda: SchemaService(get_engine()).schema()
+        sql, demo_context(engine_factory=get_engine).load_schema
     )
 
 
@@ -146,8 +145,7 @@ def get_analytics_service(
             schema_loader=context.load_schema,
         )
 
-    def loader() -> SchemaResponse:
-        return SchemaService(get_engine()).schema()
+    loader = demo_context(engine_factory=get_engine).load_schema
 
     return AnalyticsService(
         generator=get_text_to_sql_service(),

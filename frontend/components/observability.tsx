@@ -153,6 +153,40 @@ export function Observability() {
             ]}
           />
 
+          {data?.cacheStats && (
+            <KpiStrip
+              items={[
+                {
+                  label: 'Plan cache hits',
+                  value: formatNumber(data.cacheStats.planHits + data.cacheStats.planCoalesced),
+                  detail: `${formatNumber(data.cacheStats.planMisses)} misses · SQL plans only`,
+                  icon: Activity,
+                  tone: data.cacheStats.planHits + data.cacheStats.planCoalesced > 0 ? 'success' : 'default',
+                },
+                {
+                  label: 'Schema cache hits',
+                  value: formatNumber(data.cacheStats.schemaHits),
+                  detail: `${formatNumber(data.cacheStats.schemaMisses)} misses`,
+                  icon: DatabaseZap,
+                },
+                {
+                  label: 'LLM calls skipped',
+                  value: formatNumber(data.cacheStats.llmCallsSkipped),
+                  detail: 'Avoided via plan cache',
+                  icon: Waypoints,
+                  tone: data.cacheStats.llmCallsSkipped > 0 ? 'success' : 'default',
+                },
+                {
+                  label: 'Stale plans evicted',
+                  value: formatNumber(data.cacheStats.planStaleRejected),
+                  detail: 'Rejected on revalidation',
+                  icon: ShieldAlert,
+                  tone: data.cacheStats.planStaleRejected > 0 ? 'warning' : 'default',
+                },
+              ]}
+            />
+          )}
+
           <div className="grid gap-5 xl:grid-cols-[1.5fr_1fr]">
             <section className="overflow-hidden rounded-lg border border-border bg-card">
               <div className="border-b border-border bg-surface-2 px-4 py-3">

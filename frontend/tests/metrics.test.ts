@@ -43,3 +43,25 @@ it('computes p95 latency from histogram buckets, parses agent outcomes, and keep
   expect(value.llmFailures).toBe(2)
   expect(value.agentOutcomes).toEqual({ completed: 7, unsupported: 2, rejected: 1 })
 })
+
+it('parses bounded cache hit/miss and skipped LLM call counters', () => {
+  const text = [
+    'datapilot_cache_events_total{cache="query_plan",outcome="hit"} 4',
+    'datapilot_cache_events_total{cache="query_plan",outcome="miss"} 2',
+    'datapilot_cache_events_total{cache="query_plan",outcome="coalesced"} 1',
+    'datapilot_cache_events_total{cache="query_plan",outcome="stale_rejected"} 1',
+    'datapilot_cache_events_total{cache="schema",outcome="hit"} 9',
+    'datapilot_cache_events_total{cache="schema",outcome="miss"} 3',
+    'datapilot_llm_calls_skipped_total{cache="query_plan"} 10',
+  ].join('\n')
+  const value = parseMetrics(text)
+  expect(value.cacheStats).toEqual({
+    planHits: 4,
+    planMisses: 2,
+    planCoalesced: 1,
+    planStaleRejected: 1,
+    schemaHits: 9,
+    schemaMisses: 3,
+    llmCallsSkipped: 10,
+  })
+})

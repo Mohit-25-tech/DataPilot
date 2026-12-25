@@ -92,6 +92,15 @@ export function parseMetrics(source: string) {
     mcpAverageLatencyMs: mcpLatencySum != null && mcpLatencyCount ? mcpLatencySum / mcpLatencyCount * 1000 : null,
     sqlTimeouts: sumMetrics(source, 'datapilot_sql_timeouts_total') || 0,
     agentOutcomes: parseAgentOutcomes(source),
+    cacheStats: {
+      planHits: sumMetrics(source, 'datapilot_cache_events_total', labels => labels.includes('cache="query_plan"') && labels.includes('outcome="hit"')) || 0,
+      planMisses: sumMetrics(source, 'datapilot_cache_events_total', labels => labels.includes('cache="query_plan"') && labels.includes('outcome="miss"')) || 0,
+      planCoalesced: sumMetrics(source, 'datapilot_cache_events_total', labels => labels.includes('cache="query_plan"') && labels.includes('outcome="coalesced"')) || 0,
+      planStaleRejected: sumMetrics(source, 'datapilot_cache_events_total', labels => labels.includes('cache="query_plan"') && labels.includes('outcome="stale_rejected"')) || 0,
+      schemaHits: sumMetrics(source, 'datapilot_cache_events_total', labels => labels.includes('cache="schema"') && labels.includes('outcome="hit"')) || 0,
+      schemaMisses: sumMetrics(source, 'datapilot_cache_events_total', labels => labels.includes('cache="schema"') && labels.includes('outcome="miss"')) || 0,
+      llmCallsSkipped: sumMetrics(source, 'datapilot_llm_calls_skipped_total') || 0,
+    },
     uptimeScope: 'Since backend process start',
   }
 }

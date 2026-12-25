@@ -44,7 +44,9 @@ async def ask_agent(
         ) as exc:
             raise HTTPException(status_code=503, detail="Database unavailable") from exc
         connection_name = context.display_name
-        service = AgentService(context=context)
+        service = AgentService(context=context, owner_id=user.id)
+    elif hasattr(service, "owner_id") and service.owner_id is None:
+        service.owner_id = user.id
     response = await service.ask(request)
     codes = {item.code for item in response.agent.trace if item.code}
     error_category = (
@@ -66,7 +68,10 @@ async def ask_agent(
         history_saved = True
     except ApplicationDatabaseUnavailable:
         history_saved = False
-    headers = {"X-History-Saved": "true" if history_saved else "false"}
+    headers = {
+        "X-History-Saved": "true" if history_saved else "false",
+        "X-Cache-Status": response.metrics.cache_status,
+    }
     if response.status in {"completed", "clarification_required", "cannot_answer"}:
         return JSONResponse(
             status_code=200,
