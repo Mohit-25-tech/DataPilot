@@ -78,6 +78,11 @@ DB_ACQUIRE_LATENCY = Histogram(
     "Database connection acquisition duration",
     ["dialect"],
 )
+CONVERSATION_EVENTS = Counter(
+    "datapilot_conversation_events_total",
+    "Conversational context resolution outcomes",
+    ["turn_type", "outcome"],
+)
 
 
 def configure() -> None:
@@ -349,6 +354,28 @@ def record_db_acquire(dialect: str, duration_seconds: float) -> None:
     if settings.observability_enabled and duration_seconds >= 0:
         safe_dialect = dialect if dialect in {"sqlite", "postgresql"} else "other"
         DB_ACQUIRE_LATENCY.labels(safe_dialect).observe(duration_seconds)
+
+
+def record_conversation_event(turn_type: str, outcome: str) -> None:
+    if settings.observability_enabled:
+        safe_turn = (
+            turn_type
+            if turn_type
+            in {
+                "independent",
+                "followup",
+                "clarification_response",
+                "presentation_only",
+                "reset",
+            }
+            else "other"
+        )
+        safe_outcome = (
+            outcome
+            if outcome in {"used", "clarification", "reset", "fresh"}
+            else "other"
+        )
+        CONVERSATION_EVENTS.labels(safe_turn, safe_outcome).inc()
 
 
 def metrics_payload() -> tuple[bytes, str]:
