@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from time import perf_counter
 from typing import Any
@@ -45,6 +45,25 @@ _NON_ADDITIVE = re.compile(
     r"proportion|margin|index|score|min|max|std|stddev|variance|unit_?price|"
     r"price|rank|percentile)($|_)|^avg\(|^min\(|^max\(",
     re.I,
+)
+_NON_ADDITIVE_ANON_FUNCS = frozenset(
+    {
+        "AVG",
+        "AVERAGE",
+        "MEDIAN",
+        "STDDEV",
+        "STDDEV_POP",
+        "STDDEV_SAMP",
+        "VARIANCE",
+        "VAR_POP",
+        "VAR_SAMP",
+        "PERCENTILE_CONT",
+        "PERCENTILE_DISC",
+        "QUANTILE",
+    }
+)
+_GENERIC_CAT_LABELS = frozenset(
+    {"name", "title", "label", "value", "item", "entity", "category_name"}
 )
 _PERCENT_NAME = re.compile(r"(^|_)(pct|percent|percentage)($|_)|\(%|\b%\b", re.I)
 _DURATION_MS = re.compile(
@@ -107,6 +126,8 @@ class _SqlMetadata:
     outer_agg: str | None = None
     has_distinct: bool = False
     has_group_by: bool = False
+    non_additive_columns: frozenset[str] = field(default_factory=frozenset)
+    col_source_tables: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -292,6 +313,34 @@ def _temporal_sort_key(value: Any) -> tuple[int, int, int, str] | None:
     return None
 
 
+def _kpi_number(value: float | int | Decimal) -> int | float:
+    num = float(value)
+    if num.is_integer() and abs(num) < 1e15:
+        return int(num)
+    if 0 < abs(num) < 0.01:
+        return round(num, 4)
+    return round(num, 2)
+
+
+def _normalize_col_tokens(name: str) -> str:
+    return _CAMEL_BOUNDARY.sub("_", name).replace("-", "_").replace(" ", "_")
+
+
+def _expr_is_non_additive(expr: exp.Expression) -> bool:
+    for node in expr.walk():
+        if isinstance(
+            node, (exp.Avg, exp.Min, exp.Max, exp.Div, exp.Stddev, exp.Variance)
+        ):
+            return True
+        if isinstance(node, exp.Anonymous) and (
+            node.name.upper() in _NON_ADDITIVE_ANON_FUNCS
+        ):
+            return True
+        if type(node).__name__.lower().startswith(("percentile", "quantile", "median")):
+            return True
+    return False
+
+
 def _extract_sql_metadata(sql: str | None, dialect: str = "sqlite") -> _SqlMetadata:
     if not sql or not sql.strip():
         return _SqlMetadata()
@@ -323,8 +372,34 @@ def _extract_sql_metadata(sql: str | None, dialect: str = "sqlite") -> _SqlMetad
         first_ord = order_node.expressions[0]
         if isinstance(first_ord, exp.Ordered):
             order_desc = bool(first_ord.args.get("desc"))
-    tables = [t.name for t in tree.find_all(exp.Table) if t.name]
+    table_nodes = [t for t in tree.find_all(exp.Table) if t.name]
+    alias_to_table: dict[str, str] = {}
+    for tbl in table_nodes:
+        alias_to_table[tbl.name.lower()] = tbl.name
+        if tbl.alias:
+            alias_to_table[tbl.alias.lower()] = tbl.name
+    tables = [t.name for t in table_nodes]
     primary_table = tables[0] if len(set(t.lower() for t in tables)) == 1 else None
+    non_additive_cols: set[str] = set()
+    col_source_tables: dict[str, str] = {}
+    for proj in tree.expressions:
+        if isinstance(proj, exp.Alias):
+            out_name = proj.alias.lower()
+            inner_expr = proj.this
+        else:
+            inner_expr = proj
+            out_name = (
+                proj.name.lower()
+                if isinstance(proj, exp.Column)
+                else proj.sql(dialect=read_dialect).strip().lower()
+            )
+        if out_name and _expr_is_non_additive(inner_expr):
+            non_additive_cols.add(out_name)
+        if out_name and isinstance(inner_expr, exp.Column):
+            if inner_expr.table and inner_expr.table.lower() in alias_to_table:
+                col_source_tables[out_name] = alias_to_table[inner_expr.table.lower()]
+            elif primary_table:
+                col_source_tables[out_name] = primary_table
     outer_agg: str | None = None
     if len(tree.expressions) == 1:
         expr = tree.expressions[0]
@@ -350,12 +425,17 @@ def _extract_sql_metadata(sql: str | None, dialect: str = "sqlite") -> _SqlMetad
         outer_agg=outer_agg,
         has_distinct=has_distinct,
         has_group_by=has_group_by,
+        non_additive_columns=frozenset(non_additive_cols),
+        col_source_tables=col_source_tables,
     )
 
 
 def _profile_columns(
-    columns: list[str], sample_rows: list[list[Any]]
+    columns: list[str],
+    sample_rows: list[list[Any]],
+    meta: _SqlMetadata | None = None,
 ) -> list[_ColumnMeta]:
+    non_add_from_sql = meta.non_additive_columns if meta else frozenset()
     profiles: list[_ColumnMeta] = []
     for idx, col in enumerate(columns):
         non_null = [
@@ -384,9 +464,13 @@ def _profile_columns(
             and not is_temporal
         )
         is_id = bool(_ID_PATTERNS.search(col)) and not is_year_int
-        is_additive = (
-            is_num and not is_id and not is_year_int and not _NON_ADDITIVE.search(col)
+        normalized_name = _normalize_col_tokens(col)
+        is_non_additive = (
+            col.lower() in non_add_from_sql
+            or bool(_NON_ADDITIVE.search(col))
+            or bool(_NON_ADDITIVE.search(normalized_name))
         )
+        is_additive = is_num and not is_id and not is_year_int and not is_non_additive
         profiles.append(
             _ColumnMeta(
                 index=idx,
@@ -419,6 +503,75 @@ def _completeness_warnings(rows: QueryRows, meta: _SqlMetadata) -> list[str]:
             "not the full dataset."
         )
     return warnings
+
+
+def _singular_entity(raw: str) -> str:
+    cleaned = _CAMEL_BOUNDARY.sub(" ", raw.replace("_", " ")).strip().lower()
+    if cleaned.endswith("ies") and len(cleaned) > 3:
+        return cleaned[:-3] + "y"
+    if cleaned.endswith("s") and len(cleaned) > 2 and not cleaned.endswith("ss"):
+        return cleaned[:-1]
+    return cleaned
+
+
+def _entity_noun_for_category(
+    cat_col: _ColumnMeta, meta: _SqlMetadata, question: str
+) -> str:
+    """Resolve a human-friendly singular entity noun without hardcoding schemas."""
+    label_low = cat_col.label.strip().lower()
+    if label_low not in _GENERIC_CAT_LABELS:
+        return _singular_entity(label_low.replace("billing ", ""))
+    src_table = meta.col_source_tables.get(cat_col.name.lower())
+    if src_table:
+        return _singular_entity(src_table)
+    if meta.primary_table:
+        return _singular_entity(meta.primary_table)
+    q_match = re.search(
+        r"\b(?:which|top|most|longest|shortest|best|leading|highest|lowest)\s+"
+        r"(?:\d+\s+|five\s+|ten\s+)?(?:longest\s+|shortest\s+|top\s+)?([a-z]+)\b",
+        question,
+        re.I,
+    )
+    if q_match:
+        candidate = q_match.group(1).lower()
+        if candidate not in {
+            "have",
+            "has",
+            "are",
+            "is",
+            "the",
+            "rows",
+            "records",
+            "entries",
+        }:
+            return _singular_entity(candidate)
+    return "entry"
+
+
+def _measure_unit_noun(measure_col: _ColumnMeta, question: str) -> str | None:
+    if measure_col.unit_kind or "avg" in measure_col.name.lower():
+        return None
+    low = measure_col.label.lower()
+    m = re.match(r"^(?:number of |total )?([a-z]+) count$", low)
+    if m and m.group(1) not in {"row", "record"}:
+        return m.group(1)
+    q_m = re.search(r"\bhow many\s+([a-z]+)\b", question, re.I)
+    if q_m and q_m.group(1).lower() not in {"rows", "records"}:
+        return _singular_entity(q_m.group(1))
+    return None
+
+
+def _descriptor_label(col: _ColumnMeta, meta: _SqlMetadata) -> str:
+    low = col.label.strip().lower()
+    if low in _GENERIC_CAT_LABELS:
+        src = meta.col_source_tables.get(col.name.lower())
+        if src:
+            return _humanize_column(_singular_entity(src))
+    return col.label
+
+
+def _kpi_value_rounded(raw: float | int) -> int | float:
+    return _kpi_number(raw)
 
 
 def _noun_for_scalar(question: str, meta: _SqlMetadata) -> str | None:
@@ -501,9 +654,7 @@ def _analyze_scalar(
     else:
         answer = f"The {col.label.lower()} is {formatted}."
 
-    kpi_value: int | float = (
-        int(num) if num.is_integer() and abs(num) < 1e15 else round(num, 4)
-    )
+    kpi_value: int | float = _kpi_number(num)
     kpis = [
         AnalyticalKpi(
             label=col.label,
@@ -694,13 +845,13 @@ def _analyze_time_series(
     kpis = [
         AnalyticalKpi(
             label=f"Peak {measure_col.label}",
-            value=round(max_val, 4) if not max_val.is_integer() else int(max_val),
+            value=_kpi_number(max_val),
             unit=_format_unit_tag(measure_col.unit_kind),
             detail=peaks[0] if len(peaks) == 1 else f"{len(peaks)} periods tied",
         ),
         AnalyticalKpi(
             label=f"Latest {measure_col.label}",
-            value=round(last_val, 4) if not last_val.is_integer() else int(last_val),
+            value=_kpi_number(last_val),
             unit=_format_unit_tag(measure_col.unit_kind),
             detail=last_label,
         ),
@@ -760,7 +911,7 @@ def _analyze_categorical(
             has_duplicates = True
         seen_labels.add(label)
         extras = [
-            f"{d.label}: {_sanitize_text(row[d.index], 48)}"
+            f"{_descriptor_label(d, meta)}: {_sanitize_text(row[d.index], 48)}"
             for d in descriptor_cols
             if row[d.index] is not None
         ]
@@ -810,8 +961,16 @@ def _analyze_categorical(
     )
     ranked_desc = sorted(items, key=lambda pair: pair[1], reverse=True)
     top_label, top_val, top_extras = ranked_desc[0]
+    low_label, low_val, _ = ranked_desc[-1]
     top_fmt = _format_value(top_val, measure_col.unit_kind)
+    low_fmt = _format_value(low_val, measure_col.unit_kind)
     ties = [p[0] for p in ranked_desc if p[1] == top_val]
+    low_ties = [p[0] for p in ranked_desc if p[1] == low_val]
+
+    entity_singular = _entity_noun_for_category(cat_col, meta, question)
+    entity_plural = _pluralize(entity_singular, len(ranked_desc))
+    is_duration = measure_col.unit_kind in {"ms", "sec", "min"}
+    measure_noun = _measure_unit_noun(measure_col, question)
 
     is_detail = len(descriptor_cols) >= 1 and len(rows.columns) >= 3
     pattern = "detail_table" if is_detail else ("ranked" if is_ranked else "grouped")
@@ -820,6 +979,16 @@ def _analyze_categorical(
     total_returned = sum(p[1] for p in ranked_desc)
     can_sum_safely = measure_col.is_additive and all_non_negative and total_returned > 0
     is_complete_population = not meta.has_limit and not rows.truncated
+
+    leader_label = (
+        f"Longest {entity_singular}"
+        if is_duration
+        else (
+            f"Top {entity_singular}"
+            if measure_col.is_additive
+            else f"Highest {entity_singular}"
+        )
+    )
 
     insights: list[AnalyticalInsight] = []
     if len(ties) > 1:
@@ -831,7 +1000,7 @@ def _analyze_categorical(
                 type="tie",
                 label="Tied for highest",
                 description=(
-                    f"{len(ties)} entries ({tie_preview}) tied at {top_fmt} "
+                    f"{len(ties)} {entity_plural} ({tie_preview}) tied at {top_fmt} "
                     f"for {measure_col.label.lower()}."
                 ),
             )
@@ -844,7 +1013,7 @@ def _analyze_categorical(
         insights.append(
             AnalyticalInsight(
                 type="ranking",
-                label=f"Highest {cat_col.label.lower()}",
+                label=leader_label,
                 description=desc,
             )
         )
@@ -854,11 +1023,28 @@ def _analyze_categorical(
         second_fmt = _format_value(second_val, measure_col.unit_kind)
         gap = top_val - second_val
         gap_fmt = _format_value(gap, measure_col.unit_kind)
-        gap_note = f"{second_label} follows with {second_fmt} (gap of {gap_fmt}"
         if second_val > 0:
             ratio_pct = (gap / second_val) * 100
-            gap_note += f", {ratio_pct:.1f}% higher"
-        gap_note += ")."
+            if measure_noun:
+                noun_word = _pluralize(measure_noun, gap)
+                gap_note = (
+                    f"{top_label} has {gap_fmt} more {noun_word} than "
+                    f"{second_label} ({ratio_pct:.1f}% more)."
+                )
+            elif is_duration:
+                gap_note = (
+                    f"{top_label} is {gap_fmt} longer than {second_label} "
+                    f"({second_fmt}, {ratio_pct:.1f}% longer)."
+                )
+            else:
+                gap_note = (
+                    f"{top_label} is {gap_fmt} higher than {second_label} "
+                    f"({second_fmt}, {ratio_pct:.1f}% higher)."
+                )
+        else:
+            gap_note = (
+                f"{top_label} is {gap_fmt} ahead of {second_label} ({second_fmt})."
+            )
         insights.append(
             AnalyticalInsight(
                 type="comparison",
@@ -867,7 +1053,33 @@ def _analyze_categorical(
             )
         )
 
-    if can_sum_safely:
+    if not measure_col.is_additive and len(ranked_desc) >= 2:
+        spread = top_val - low_val
+        spread_fmt = _format_value(spread, measure_col.unit_kind)
+        if len(low_ties) > 1:
+            low_preview = ", ".join(low_ties[:3])
+            if len(low_ties) > 3:
+                low_preview += f" (+{len(low_ties) - 3} more)"
+            low_desc = (
+                f"{len(low_ties)} {entity_plural} ({low_preview}) tied at {low_fmt}."
+            )
+        else:
+            low_desc = (
+                f"{low_label} is lowest at {low_fmt} "
+                f"(spread of {spread_fmt} across returned {entity_plural})."
+            )
+        insights.append(
+            AnalyticalInsight(
+                type="comparison",
+                label=f"Lowest {entity_singular}",
+                description=low_desc,
+            )
+        )
+        warnings.append(
+            f"{measure_col.label} is non-additive; totals, percentage shares, and "
+            "unweighted overall averages were omitted."
+        )
+    elif can_sum_safely:
         top_share = (top_val / total_returned) * 100
         scope_text = (
             "of the total across returned rows"
@@ -921,21 +1133,41 @@ def _analyze_categorical(
 
     # Build concise factual answer
     scope_prefix = (
-        f"Among the {len(ranked_desc)} returned rows"
+        f"Among the {len(ranked_desc)} returned {entity_plural}"
         if (meta.has_limit or rows.truncated)
-        else f"Across {len(ranked_desc)} {cat_col.label.lower()} entries"
+        else f"Across {len(ranked_desc)} {entity_plural}"
     )
     if len(ties) > 1:
         answer = (
-            f"{scope_prefix}, {len(ties)} entries tied for highest "
+            f"{scope_prefix}, {len(ties)} {entity_plural} tied for highest "
             f"{measure_col.label.lower()} at {top_fmt}: {', '.join(ties[:3])}."
         )
     elif is_detail:
         extra_str = f" ({', '.join(top_extras[:2])})" if top_extras else ""
+        if is_duration:
+            answer = (
+                f"{scope_prefix}, {top_label}{extra_str} is the longest "
+                f"{entity_singular} at {top_fmt}."
+            )
+        else:
+            answer = (
+                f"{scope_prefix}, {top_label}{extra_str} leads in "
+                f"{measure_col.label.lower()} at {top_fmt}."
+            )
+    elif not measure_col.is_additive:
         answer = (
-            f"{scope_prefix}, {top_label}{extra_str} has the highest "
-            f"{measure_col.label.lower()} at {top_fmt}."
+            f"{scope_prefix}, {top_label} has the highest "
+            f"{measure_col.label.lower()} at {top_fmt}"
         )
+        if len(ranked_desc) >= 2:
+            low_phrase = (
+                f"{low_ties[0]} (and {len(low_ties) - 1} tied)"
+                if len(low_ties) > 1
+                else low_label
+            )
+            answer += f" and {low_phrase} is lowest at {low_fmt}."
+        else:
+            answer += "."
     else:
         answer = (
             f"{scope_prefix}, {top_label} leads with {top_fmt} for "
@@ -958,8 +1190,8 @@ def _analyze_categorical(
 
     kpis = [
         AnalyticalKpi(
-            label=f"Top {cat_col.label}",
-            value=round(top_val, 4) if not top_val.is_integer() else int(top_val),
+            label=leader_label,
+            value=_kpi_number(top_val),
             unit=_format_unit_tag(measure_col.unit_kind),
             detail=top_label if len(ties) == 1 else f"{len(ties)} tied",
         )
@@ -968,13 +1200,18 @@ def _analyze_categorical(
         kpis.append(
             AnalyticalKpi(
                 label="Returned total" if not is_complete_population else "Total",
-                value=(
-                    round(total_returned, 4)
-                    if not total_returned.is_integer()
-                    else int(total_returned)
-                ),
+                value=_kpi_number(total_returned),
                 unit=_format_unit_tag(measure_col.unit_kind),
-                detail=f"{len(ranked_desc)} rows",
+                detail=f"{len(ranked_desc)} {entity_plural}",
+            )
+        )
+    elif not measure_col.is_additive and len(ranked_desc) >= 2:
+        kpis.append(
+            AnalyticalKpi(
+                label=f"Lowest {entity_singular}",
+                value=_kpi_number(low_val),
+                unit=_format_unit_tag(measure_col.unit_kind),
+                detail=low_label if len(low_ties) == 1 else f"{len(low_ties)} tied",
             )
         )
 
@@ -1058,7 +1295,7 @@ def analyze_query_result(
 
     sample_rows = rows.rows[:_MAX_ANALYSIS_ROWS]
     meta = _extract_sql_metadata(sql, dialect)
-    profiles = _profile_columns(rows.columns, sample_rows)
+    profiles = _profile_columns(rows.columns, sample_rows, meta)
 
     if len(rows.rows) == 1 and len(rows.columns) == 1:
         return _finish(_analyze_scalar(question, rows, profiles[0], meta))
@@ -1082,9 +1319,7 @@ def analyze_query_result(
             kpis.append(
                 AnalyticalKpi(
                     label=col.label,
-                    value=int(num)
-                    if num.is_integer() and abs(num) < 1e15
-                    else round(num, 4),
+                    value=_kpi_number(num),
                     unit=_format_unit_tag(col.unit_kind),
                     detail="Matching query filter"
                     if meta.has_where
@@ -1110,9 +1345,11 @@ def analyze_query_result(
                     ],
                     kpis=kpis,
                     recommended_chart=ChartRecommendation(
-                        type="table",
-                        reason="Multiple scalar metrics displayed as summary KPIs.",
-                        compatible_types=["table"],
+                        type="kpi",
+                        reason=(
+                            "Multiple scalar aggregate metrics displayed as KPI cards."
+                        ),
+                        compatible_types=["kpi", "table"],
                     ),
                     warnings=_completeness_warnings(rows, meta),
                     synthesis_latency_ms=0.0,
@@ -1152,8 +1389,8 @@ def analyze_query_result(
             )
         )
 
-    # Two non-identifier numeric columns -> scatter plot
-    if len(measure_cols) >= 2 and not text_cols:
+    # Two non-identifier numeric columns across >= 2 observations -> scatter plot
+    if len(measure_cols) >= 2 and not text_cols and len(sample_rows) >= 2:
         warnings = _completeness_warnings(rows, meta)
         x_col, y_col = measure_cols[0], measure_cols[1]
         return _finish(
