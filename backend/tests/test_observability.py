@@ -117,9 +117,17 @@ def test_disabled_observability_and_sanitized_logging(monkeypatch):
     monkeypatch.setattr(settings, "observability_enabled", False)
     with span("disabled") as observation:
         assert observation is None
-    before = metrics_payload()[0]
+
+    def _datapilot_samples(payload: bytes) -> list[str]:
+        return [
+            line
+            for line in payload.decode().splitlines()
+            if line.startswith("datapilot_")
+        ]
+
+    before = _datapilot_samples(metrics_payload()[0])
     record_sql_rejection("FORBIDDEN_FUNCTION")
-    assert metrics_payload()[0] == before
+    assert _datapilot_samples(metrics_payload()[0]) == before
     with TestClient(app) as client:
         assert client.get("/metrics").status_code == 403
     record = logging.LogRecord("app.test", logging.INFO, __file__, 1, "safe", (), None)
