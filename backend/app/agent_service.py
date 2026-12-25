@@ -9,7 +9,7 @@ from dataclasses import asdict
 from decimal import Decimal
 from time import perf_counter
 from typing import TypedDict
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import sqlglot
 from langgraph.errors import GraphRecursionError
@@ -28,14 +28,32 @@ from app.agent_schemas import (
     AnswerDraft,
     IntentDecision,
 )
-from app.analytics_context import AnalyticsContext
+from app.analytics_context import (
+    AnalyticsContext,
+    compute_schema_fingerprint,
+    demo_context,
+)
 from app.core.config import settings
 from app.database_schemas import SchemaResponse, TableInfo, TablesResponse
 from app.gemini_provider import GeminiProvider
 from app.llm import GenerationFailure, GenerationPrompt
 from app.llm_router import LLMRouter
 from app.mcp_server.schemas import GeneratedSQLResult, SafeQueryResult
-from app.observability import record_agent, request_id_var, span
+from app.observability import (
+    record_agent,
+    record_cache_event,
+    record_llm_calls_skipped,
+    request_id_var,
+    span,
+)
+from app.query_plan_cache import (
+    InFlightCoalescer,
+    QueryPlanCache,
+    QueryPlanCacheKey,
+    in_flight_coalescer,
+    make_query_plan_key,
+    query_plan_cache,
+)
 from app.query_schemas import ModelDraft, ProviderAttempt, TokenUsage
 from app.result_analysis import analyze_query_result
 from app.schema_access import filter_schema
@@ -91,6 +109,15 @@ class AgentState(TypedDict, total=False):
     model_identifier: str | None
     active_tool: str | None
     provider_attempts: list[ProviderAttempt]
+    cache_status: str
+    cache_type: str | None
+    skipped_llm_calls: int
+    db_acquire_ms: float | None
+    schema_cache_hit: bool | None
+    cache_fallback_used: bool
+    plan_key: QueryPlanCacheKey | None
+    plan_schema_fp: str | None
+    plan_policy_fp: str | None
 
 
 def _new_model() -> LLMRouter:
@@ -105,14 +132,28 @@ class AgentService:
         client_factory: Callable[[], AgentMCPClient] | None = None,
         model: GeminiProvider | LLMRouter | None = None,
         context: AnalyticsContext | None = None,
+        owner_id: UUID | None = None,
+        plan_cache: QueryPlanCache | None = None,
+        coalescer: InFlightCoalescer | None = None,
     ) -> None:
         self.context = context
+        self.owner_id = (
+            owner_id
+            if owner_id is not None
+            else (context.owner_id if context is not None else None)
+        )
+        self._plan_cache = plan_cache if plan_cache is not None else query_plan_cache
+        self._coalescer = coalescer if coalescer is not None else in_flight_coalescer
+        self._coalesce_claim: tuple[QueryPlanCacheKey, asyncio.Event | None] | None = (
+            None
+        )
         if client_factory is not None:
             self.client_factory = client_factory
         elif context is not None and not context.is_demo:
             self.client_factory = lambda: AgentMCPClient(
                 connection_id=context.connection_id,
                 owner_id=str(context.owner_id) if context.owner_id else None,
+                context=context,
             )
         else:
             self.client_factory = AgentMCPClient
@@ -121,6 +162,15 @@ class AgentService:
         self._latest_state: AgentState | None = None
         self._router_attempt_cursor = 0
         self.graph = self._build_graph()
+
+    def _fingerprint_context(self) -> AnalyticsContext:
+        return self.context if self.context is not None else demo_context()
+
+    def _release_coalesce_claim(self) -> None:
+        claim = self._coalesce_claim
+        if claim is not None:
+            self._coalesce_claim = None
+            self._coalescer.release(claim[0], claim[1])
 
     @property
     def _dialect(self) -> str:
@@ -165,6 +215,7 @@ class AgentService:
             lambda state: state["route"],
             {
                 "discover": "discover_schema",
+                "validate": "validate_sql",
                 "done": "finalize_response",
                 "failure": "handle_failure",
             },
@@ -193,6 +244,7 @@ class AgentService:
             {
                 "execute": "execute_query",
                 "repair": "repair_sql",
+                "classify": "classify_intent",
                 "failure": "handle_failure",
             },
         )
@@ -312,6 +364,27 @@ class AgentService:
             )
             self._router_attempt_cursor = len(self.model.attempts)
 
+    def _apply_cached_plan(
+        self,
+        state: AgentState,
+        key: QueryPlanCacheKey,
+        entry,
+        *,
+        status: str,
+    ) -> None:
+        state["intent"] = "analytical_query"
+        state["plan_key"] = key
+        state["plan_schema_fp"] = entry.schema_fingerprint
+        state["plan_policy_fp"] = entry.policy_fingerprint
+        state["permitted_tables"] = entry.permitted_tables
+        state["generated_sql"] = entry.sql
+        state["attempted_sql"] = (entry.sql,)
+        state["cache_status"] = status
+        state["cache_type"] = "query_plan"
+        state["skipped_llm_calls"] = 2
+        state["schema_cache_hit"] = True
+        state["route"] = "validate"
+
     async def _classify_intent(self, state: AgentState) -> None:
         question = state["question"]
         is_write = bool(_WRITE_REQUEST.search(question))
@@ -331,6 +404,50 @@ class AgentService:
         ):
             decision = IntentDecision(intent="schema_exploration")
         else:
+            if settings.query_plan_cache_enabled and not state.get(
+                "cache_fallback_used"
+            ):
+                fp_context = self._fingerprint_context()
+                schema_fp = fp_context.peek_schema_fingerprint()
+                if schema_fp is not None:
+                    policy_fp = fp_context.policy_fingerprint()
+                    plan_key = make_query_plan_key(
+                        owner_id=self.owner_id,
+                        connection_id=fp_context.connection_id,
+                        credential_version=fp_context.credential_version,
+                        dialect=self._dialect,
+                        question=question,
+                        schema_fingerprint=schema_fp,
+                        policy_fingerprint=policy_fp,
+                    )
+                    cached = self._plan_cache.get(plan_key)
+                    if cached is not None:
+                        self._apply_cached_plan(
+                            state, plan_key, cached, status="plan_hit"
+                        )
+                        return
+                    is_leader, event = self._coalescer.begin_or_wait_event(plan_key)
+                    if is_leader:
+                        self._coalesce_claim = (plan_key, event)
+                        state["plan_key"] = plan_key
+                        state["plan_schema_fp"] = schema_fp
+                        state["plan_policy_fp"] = policy_fp
+                    elif event is not None:
+                        wait_timeout = min(30.0, settings.agent_timeout_seconds / 2)
+                        try:
+                            await asyncio.wait_for(event.wait(), timeout=wait_timeout)
+                        except TimeoutError:
+                            pass
+                        cached = self._plan_cache.get(plan_key, record_metric=False)
+                        if cached is not None:
+                            record_cache_event("query_plan", "coalesced")
+                            self._apply_cached_plan(
+                                state, plan_key, cached, status="coalesced"
+                            )
+                            return
+                        state["plan_key"] = plan_key
+                        state["plan_schema_fp"] = schema_fp
+                        state["plan_policy_fp"] = policy_fp
             try:
                 decision, model, usage = await self._task_model(
                     "intent"
@@ -378,6 +495,9 @@ class AgentService:
             state["route"] = "discover"
 
     async def _discover_schema(self, state: AgentState) -> None:
+        fp_context = self._fingerprint_context()
+        if state.get("schema_cache_hit") is None:
+            state["schema_cache_hit"] = fp_context.peek_schema_fingerprint() is not None
         listed = TablesResponse.model_validate(await self._call(state, "list_tables"))
         raw_schema = SchemaResponse.model_validate(
             await self._call(state, "get_database_schema")
@@ -388,6 +508,26 @@ class AgentService:
             else policy_for_schema(raw_schema)
         )
         schema = filter_schema(raw_schema, policy)
+        if state.get("intent") == "analytical_query" and state.get("plan_key") is None:
+            # Prefer the exact cached raw schema fingerprint so pre-check lookups
+            # and post-discovery stores always compute the identical plan key even
+            # when MCP get_database_schema returns a policy-filtered subset.
+            schema_fp = (
+                fp_context.peek_schema_fingerprint()
+                or compute_schema_fingerprint(raw_schema)
+            )
+            policy_fp = fp_context.policy_fingerprint()
+            state["plan_schema_fp"] = schema_fp
+            state["plan_policy_fp"] = policy_fp
+            state["plan_key"] = make_query_plan_key(
+                owner_id=self.owner_id,
+                connection_id=fp_context.connection_id,
+                credential_version=fp_context.credential_version,
+                dialect=self._dialect,
+                question=state["question"],
+                schema_fingerprint=schema_fp,
+                policy_fingerprint=policy_fp,
+            )
         names = {table.name for table in listed.tables}
         if {table.name for table in schema.tables} != names:
             raise ValueError("Inconsistent schema tool responses")
@@ -482,6 +622,21 @@ class AgentService:
         if result.allowed:
             state["validated_sql"] = sql
             state["route"] = "execute"
+        elif state.get("cache_status") in {"plan_hit", "coalesced"} and not state.get(
+            "cache_fallback_used"
+        ):
+            # Cached SQL failed live revalidation: evict it and regenerate normally.
+            if state.get("plan_key") is not None:
+                self._plan_cache.evict_key(state["plan_key"], reason="stale_rejected")
+            state["cache_status"] = "miss"
+            state["cache_type"] = None
+            state["skipped_llm_calls"] = 0
+            state["cache_fallback_used"] = True
+            state["generated_sql"] = None
+            state["validated_sql"] = None
+            state["validation_result"] = None
+            state["policy_violations"] = ()
+            state["route"] = "classify"
         elif len(result.violations) == 1 and self._repairable(
             state, result.violations[0].code
         ):
@@ -545,7 +700,25 @@ class AgentService:
         )
         if not response.validation.allowed or response.validation.violations:
             raise ValueError("Execution returned inconsistent validation")
+        state["db_acquire_ms"] = response.db_acquire_ms
         state["execution_result"] = QueryRows.model_validate(response.model_dump())
+        if (
+            settings.query_plan_cache_enabled
+            and state.get("intent") == "analytical_query"
+            and state.get("cache_status") == "miss"
+            and state.get("plan_key") is not None
+            and state.get("plan_schema_fp")
+            and state.get("plan_policy_fp")
+        ):
+            self._plan_cache.set(
+                state["plan_key"],
+                sql=state["validated_sql"],
+                permitted_tables=state["permitted_tables"],
+                schema_fingerprint=state["plan_schema_fp"],
+                policy_fingerprint=state["plan_policy_fp"],
+                dialect=self._dialect,
+            )
+            self._release_coalesce_claim()
         state["route"] = "synthesize"
 
     def _fallback_answer(self, rows: QueryRows) -> str:
@@ -700,6 +873,11 @@ class AgentService:
                 provider_attempts=attempts,
                 fallback_count=fallbacks,
                 estimated_cost_usd=cost,
+                cache_status=state.get("cache_status", "miss"),
+                cache_type=state.get("cache_type"),
+                skipped_llm_calls=state.get("skipped_llm_calls", 0),
+                db_acquire_ms=state.get("db_acquire_ms"),
+                schema_cache_hit=state.get("schema_cache_hit"),
             ),
         )
 
@@ -731,6 +909,15 @@ class AgentService:
             "model_identifier": None,
             "active_tool": None,
             "provider_attempts": [],
+            "cache_status": "miss",
+            "cache_type": None,
+            "skipped_llm_calls": 0,
+            "db_acquire_ms": None,
+            "schema_cache_hit": None,
+            "cache_fallback_used": False,
+            "plan_key": None,
+            "plan_schema_fp": None,
+            "plan_policy_fp": None,
         }
         self._latest_state = state
         self._router_attempt_cursor = 0
@@ -756,6 +943,26 @@ class AgentService:
                 state = await asyncio.wait_for(
                     execute(), timeout=settings.agent_timeout_seconds
                 )
+                if observation is not None:
+                    observation.set_attribute(
+                        "datapilot.cache.status", state.get("cache_status", "miss")
+                    )
+                    if state.get("cache_type"):
+                        observation.set_attribute(
+                            "datapilot.cache.type", state["cache_type"]
+                        )
+                    observation.set_attribute(
+                        "datapilot.cache.skipped_llm_calls",
+                        state.get("skipped_llm_calls", 0),
+                    )
+                    observation.set_attribute(
+                        "datapilot.cache.fallback_used",
+                        bool(state.get("cache_fallback_used")),
+                    )
+                    if state.get("db_acquire_ms") is not None:
+                        observation.set_attribute(
+                            "datapilot.db.acquire_ms", state["db_acquire_ms"]
+                        )
         except TimeoutError:
             state = self._latest_state or state
             state["status"] = "timeout"
@@ -772,8 +979,11 @@ class AgentService:
             state["final_answer"] = "The agent could not connect to its tools."
             state["execution_result"] = None
         finally:
+            self._release_coalesce_claim()
             self.client = None
             self._latest_state = None
             request_id_var.reset(request_token)
+        if state.get("skipped_llm_calls", 0) > 0 and state.get("cache_type"):
+            record_llm_calls_skipped(state["cache_type"], state["skipped_llm_calls"])
         record_agent(state["status"], state["retry_count"])
         return self._response(state, (perf_counter() - started) * 1000)
