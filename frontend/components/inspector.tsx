@@ -205,7 +205,8 @@ export function Inspector() {
                   <strong className="font-mono font-medium text-foreground">
                     {response.metrics.model_identifier ||
                       ((response.metrics.cache_status === 'plan_hit' ||
-                        response.metrics.cache_status === 'coalesced') &&
+                        response.metrics.cache_status === 'coalesced' ||
+                        response.metrics.cache_status === 'not_applicable') &&
                       response.metrics.provider_attempts.length === 0
                         ? 'Not required'
                         : 'Unavailable')}
@@ -239,7 +240,9 @@ export function Inspector() {
                         ? 'Hit (fresh execution)'
                         : response.metrics.cache_status === 'coalesced'
                           ? 'Coalesced (fresh execution)'
-                          : 'Miss'}
+                          : response.metrics.cache_status === 'not_applicable'
+                            ? 'Not applicable'
+                            : 'Miss'}
                     </strong>
                   </span>
                 )}
@@ -259,7 +262,29 @@ export function Inspector() {
                     </strong>
                   </span>
                 )}
+                {response.context && (
+                  <>
+                    <span className="inline-flex items-center gap-1.5">
+                      Turn:{' '}
+                      <strong className="font-mono font-medium text-foreground">
+                        {response.context.turn_type.replaceAll('_', ' ')}
+                      </strong>
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      Context:{' '}
+                      <strong className="font-medium text-foreground">
+                        {response.context.context_used ? 'Used' : 'Not used'}
+                      </strong>
+                    </span>
+                  </>
+                )}
               </div>
+              {response.context?.context_used && response.context.resolved_question && (
+                <p className="mt-2 rounded-md border border-border bg-surface-2/60 px-3 py-1.5 text-[11px] text-muted-foreground">
+                  <strong className="font-medium text-foreground">Resolved question:</strong>{' '}
+                  {response.context.resolved_question}
+                </p>
+              )}
             </section>
 
             <KpiStrip
