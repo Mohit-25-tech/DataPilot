@@ -30,6 +30,7 @@ from app.connection_store import (
     update_connection,
 )
 from app.observability import record_connection_test
+from app.query_plan_cache import query_plan_cache
 
 router = APIRouter(prefix="/api/v1/connections", tags=["connections"])
 
@@ -267,9 +268,10 @@ def update_user_connection(
         updated = update_connection(user.id, conn_uuid, request)
         if updated is None:
             raise HTTPException(status_code=404, detail="Connection not found")
-        # Retire stale pools and cached schemas immediately on update/rotation.
+        # Retire stale pools, cached schemas, and cached query plans immediately.
         pool_manager.dispose_connection(user.id, conn_uuid)
         schema_cache.invalidate(user.id, conn_uuid)
+        query_plan_cache.invalidate(user.id, conn_uuid)
         return updated
     except ConnectionSecurityError as exc:
         raise _security_http_error(exc) from exc
@@ -306,4 +308,5 @@ def delete_user_connection(
         raise HTTPException(status_code=404, detail="Connection not found")
     pool_manager.dispose_connection(user.id, conn_uuid)
     schema_cache.invalidate(user.id, conn_uuid)
+    query_plan_cache.invalidate(user.id, conn_uuid)
     return Response(status_code=204)
