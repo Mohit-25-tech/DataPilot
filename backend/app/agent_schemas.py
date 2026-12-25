@@ -122,11 +122,27 @@ class AgentMetrics(BaseModel):
     provider_attempts: list[ProviderAttempt] = Field(default_factory=list)
     fallback_count: int = 0
     estimated_cost_usd: Decimal | None = None
-    cache_status: Literal["miss", "plan_hit", "coalesced"] = "miss"
+    cache_status: Literal["miss", "plan_hit", "coalesced", "not_applicable"] = "miss"
     cache_type: Literal["query_plan"] | None = None
     skipped_llm_calls: int = Field(default=0, ge=0)
     db_acquire_ms: float | None = Field(default=None, ge=0)
     schema_cache_hit: bool | None = None
+
+
+class ConversationMetadata(BaseModel):
+    session_id: str | None = None
+    turn_type: Literal[
+        "independent",
+        "followup",
+        "clarification_response",
+        "presentation_only",
+        "reset",
+    ] = "independent"
+    context_used: bool = False
+    resolved_question: str | None = None
+    pending_clarification: bool = False
+    context_turn_count: int = Field(default=0, ge=0)
+    requested_chart_type: RecommendedChartType | None = None
 
 
 class AgentResponse(BaseModel):
@@ -139,5 +155,6 @@ class AgentResponse(BaseModel):
     validation: ValidationResult | None
     result: QueryRows | None
     analysis: AnalyticalSummary | None = None
+    context: ConversationMetadata | None = None
     agent: AgentMetadata
     metrics: AgentMetrics
