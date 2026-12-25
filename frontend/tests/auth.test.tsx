@@ -50,13 +50,19 @@ it('requests a reset link and updates the password', async () => {
   await waitFor(() => expect(updateUser).toHaveBeenCalledWith({ password: 'different123' }))
 })
 
-it('shows distinct error messages for configuration and confirmation errors', async () => {
-  window.history.replaceState({}, '', '/login?error=configuration')
-  const first = render(<AuthForm mode="login" />)
-  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Authentication is not configured yet'))
-  first.unmount()
-  window.history.replaceState({}, '', '/login?error=confirmation')
-  render(<AuthForm mode="login" />)
-  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('invalid or expired'))
+it('shows distinct error messages for configuration, expired, pkce, recovery, and confirmation errors', async () => {
+  const cases = [
+    ['configuration', 'Authentication is not configured yet'],
+    ['expired', 'expired or was already used'],
+    ['pkce', 'different browser'],
+    ['recovery_expired', 'password reset link is invalid or expired'],
+    ['confirmation', 'invalid or expired'],
+  ] as const
+  for (const [code, expected] of cases) {
+    window.history.replaceState({}, '', `/login?error=${code}`)
+    const view = render(<AuthForm mode="login" />)
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(expected))
+    view.unmount()
+  }
   window.history.replaceState({}, '', '/')
 })

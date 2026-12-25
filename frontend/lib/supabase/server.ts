@@ -1,8 +1,14 @@
-import { createServerClient } from '@supabase/ssr'
+import { createServerClient, type CookieOptions } from '@supabase/ssr'
 import { cookies } from 'next/headers'
 import { supabaseConfig } from './config'
 
-export async function createClient() {
+export interface PendingCookie {
+  name: string
+  value: string
+  options: CookieOptions
+}
+
+export async function createClient(pendingCookies?: PendingCookie[]) {
   const config = supabaseConfig()
   if (!config) return null
   const store = await cookies()
@@ -10,6 +16,7 @@ export async function createClient() {
     cookies: {
       getAll() { return store.getAll() },
       setAll(items) {
+        if (pendingCookies) pendingCookies.push(...items)
         try { items.forEach(({ name, value, options }) => store.set(name, value, options)) }
         catch { /* Server Components cannot write cookies; proxy refreshes them. */ }
       },

@@ -1,6 +1,7 @@
 'use client'
 
-import { useState, type FormEvent } from 'react'
+import Link from 'next/link'
+import { useEffect, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowDown,
@@ -51,6 +52,26 @@ export function Dashboards() {
   const [refreshData, setRefreshData] = useState<Record<string, DashboardItemRefreshResult>>({})
   const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
 
+  useEffect(() => {
+    const id = new URLSearchParams(window.location.search).get('id')
+    if (!id) return
+    const timer = window.setTimeout(() => setSelectedId(id), 0)
+    return () => window.clearTimeout(timer)
+  }, [])
+
+  function selectDashboard(id: string | null) {
+    setSelectedId(id)
+    const url = new URL(window.location.href)
+    if (id) url.searchParams.set('id', id)
+    else url.searchParams.delete('id')
+    window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`)
+  }
+
+  function openAddChart() {
+    setVizId('')
+    setAddChartOpen(true)
+  }
+
   const list = useQuery({ queryKey: ['dashboards'], queryFn: ({ signal }) => api.dashboards(signal) })
   const detail = useQuery({
     queryKey: ['dashboard', selectedId],
@@ -65,7 +86,7 @@ export function Dashboards() {
       setFormOpen(false)
       setTitle('')
       setDescription('')
-      setSelectedId(created.id)
+      selectDashboard(created.id)
       setNotice({ kind: 'ok', text: 'Dashboard created.' })
       toast.success('Dashboard created')
       await queryClient.invalidateQueries({ queryKey: ['dashboards'] })
@@ -96,7 +117,7 @@ export function Dashboards() {
   const deleteMutation = useMutation({
     mutationFn: (id: string) => api.deleteDashboard(id),
     onSuccess: async (_d, id) => {
-      if (selectedId === id) setSelectedId(null)
+      if (selectedId === id) selectDashboard(null)
       setDeleteTarget(null)
       setNotice({ kind: 'ok', text: 'Dashboard deleted.' })
       toast.success('Dashboard deleted')
@@ -200,13 +221,15 @@ export function Dashboards() {
 
   if (selectedId) {
     const active = detail.data
+    const savedVizList = visualizations.data || []
+    const hasVisualizations = savedVizList.length > 0
     return (
       <div className="space-y-5">
         <div>
           <button
             type="button"
             onClick={() => {
-              setSelectedId(null)
+              selectDashboard(null)
               setEditingMeta(false)
               setRefreshData({})
               setNotice(null)
@@ -235,7 +258,7 @@ export function Dashboards() {
                   <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
                   Edit details
                 </Button>
-                <Button size="sm" variant="outline" onClick={() => setAddChartOpen(true)}>
+                <Button size="sm" variant="outline" onClick={openAddChart}>
                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                   Add chart
                 </Button>
@@ -285,10 +308,17 @@ export function Dashboards() {
             title="No widgets yet"
             description="Save a visualization from the AI Workspace or Saved Queries, then add it to this dashboard."
             action={
-              <Button size="sm" onClick={() => setAddChartOpen(true)}>
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                Add chart
-              </Button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <Button size="sm" onClick={openAddChart}>
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  Add chart
+                </Button>
+                {!hasVisualizations && !visualizations.isPending && (
+                  <Button size="sm" variant="outline" asChild>
+                    <Link href="/app/workspace">Open AI Workspace</Link>
+                  </Button>
+                )}
+              </div>
             }
           />
         ) : (
@@ -403,35 +433,65 @@ export function Dashboards() {
         </Dialog>
 
         {/* Add Visualization Dialog */}
-        <Dialog open={addChartOpen} onOpenChange={setAddChartOpen}>
+        <Dialog open={addChartOpen} onOpenChange={open => { setAddChartOpen(open); if (!open) setVizId('') }}>
           <DialogContent>
             <DialogHeader>
               <DialogTitle>Add saved visualization</DialogTitle>
               <DialogDescription>Choose a saved chart to pin to this dashboard.</DialogDescription>
             </DialogHeader>
-            <div className="space-y-2 py-1">
-              <Label htmlFor="dash-viz-select">Visualization</Label>
-              <Select value={vizId} onValueChange={setVizId}>
-                <SelectTrigger id="dash-viz-select" aria-label="Select visualization">
-                  <SelectValue placeholder="Choose a saved chart…" />
-                </SelectTrigger>
-                <SelectContent>
-                  {(visualizations.data || []).map(v => (
-                    <SelectItem key={v.id} value={v.id}>
-                      {v.title} ({v.chart_type})
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              {!(visualizations.data || []).length && (
-                <p className="text-[11px] text-muted-foreground">
-                  No saved visualizations found. Save one from AI Workspace or Saved Queries first.
-                </p>
+            <div className="space-y-3 py-1">
+              {visualizations.isPending ? (
+                <div className="space-y-2">
+                  <Skeleton className="h-9 w-full" />
+                  <p className="text-[11px] text-muted-foreground">Loading saved visualizations…</p>
+                </div>
+              ) : visualizations.isError ? (
+                <ErrorBanner
+                  title="Could not load visualizations"
+                  message="Check that the backend is reachable and retry."
+                  onRetry={() => void visualizations.refetch()}
+                />
+              ) : !hasVisualizations ? (
+                <div className="space-y-3 rounded-md border border-dashed border-border bg-surface-2/40 p-4">
+                  <div className="space-y-1">
+                    <p className="text-xs font-medium text-foreground">No saved visualizations yet</p>
+                    <p className="text-[11px] leading-relaxed text-muted-foreground">
+                      Execute a query in AI Workspace and click Save visualization, or attach SQL and save a chart in Saved Queries first.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button size="sm" asChild>
+                      <Link href="/app/workspace">Open AI Workspace</Link>
+                    </Button>
+                    <Button size="sm" variant="outline" asChild>
+                      <Link href="/app/saved">Go to Saved Queries</Link>
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <Label htmlFor="dash-viz-select">Visualization</Label>
+                  <Select value={vizId} onValueChange={setVizId}>
+                    <SelectTrigger id="dash-viz-select" aria-label="Select visualization">
+                      <SelectValue placeholder="Choose a saved chart…" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {savedVizList.map(v => (
+                        <SelectItem key={v.id} value={v.id}>
+                          {v.title} ({v.chart_type})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
               )}
             </div>
             <DialogFooter>
               <Button variant="outline" onClick={() => setAddChartOpen(false)}>Cancel</Button>
-              <Button disabled={!vizId || addItemMutation.isPending} onClick={() => addItemMutation.mutate()}>
+              <Button
+                disabled={!hasVisualizations || !vizId || visualizations.isPending || addItemMutation.isPending}
+                onClick={() => addItemMutation.mutate()}
+              >
                 {addItemMutation.isPending ? 'Adding…' : 'Add chart'}
               </Button>
             </DialogFooter>
@@ -512,7 +572,7 @@ export function Dashboards() {
                 Updated {new Date(dash.updated_at).toLocaleDateString()}
               </div>
               <div className="mt-auto flex items-center justify-between gap-2 border-t border-border pt-3">
-                <Button size="sm" onClick={() => setSelectedId(dash.id)}>
+                <Button size="sm" onClick={() => selectDashboard(dash.id)}>
                   Open dashboard
                 </Button>
                 <button
