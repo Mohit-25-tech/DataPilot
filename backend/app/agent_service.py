@@ -26,12 +26,20 @@ from app.agent_schemas import (
     AgentTrace,
     AnalyticalSummary,
     AnswerDraft,
+    ConversationMetadata,
     IntentDecision,
 )
 from app.analytics_context import (
     AnalyticsContext,
     compute_schema_fingerprint,
     demo_context,
+)
+from app.conversation_context import (
+    ConversationStore,
+    ConversationTurn,
+    conversation_store,
+    resolve_turn,
+    sanitize_session_id,
 )
 from app.core.config import settings
 from app.database_schemas import SchemaResponse, TableInfo, TablesResponse
@@ -42,6 +50,7 @@ from app.mcp_server.schemas import GeneratedSQLResult, SafeQueryResult
 from app.observability import (
     record_agent,
     record_cache_event,
+    record_conversation_event,
     record_llm_calls_skipped,
     request_id_var,
     span,
@@ -72,6 +81,24 @@ _REPAIRABLE = frozenset(
 )
 _DIRECT_SCHEMA = re.compile(r"\b(tables?|columns?|schema|fields?)\b", re.I)
 _AMBIGUOUS = re.compile(r"\b(best|better|top customers?|most important)\b", re.I)
+# Generic ambiguous rate/ratio metrics that have multiple valid definitions.
+_AMBIGUOUS_RATE = re.compile(
+    r"\b(?:return|conversion|churn|refund|cancellation|cancel|error|failure|"
+    r"retention|completion|discount|profit|win|loss|attrition|bounce|adoption)"
+    r"\s+rate\b|\bmargin\b",
+    re.I,
+)
+_EXPLICIT_RATE_BASIS = re.compile(
+    r"\b(?:order[- ]?(?:based|level|item)|item[- ]?(?:based|level)|"
+    r"quantity[- ]?(?:based|level)|unit[- ]?(?:based|level)|"
+    r"revenue[- ]?(?:based|level)|amount[- ]?(?:based|level)|"
+    r"value[- ]?(?:based|level)|refund[- ]?(?:based|level)|"
+    r"count[- ]?(?:based|level)|monetary|dollar|line[- ]?item|"
+    r"percentage\s+of\s+\w+|percent\s+of\s+\w+|divided\s+by|"
+    r"per\s+(?:order|item|unit|customer|dollar|invoice|row)|"
+    r"by\s+(?:order|item|unit|quantity|revenue|amount|value|count))\b",
+    re.I,
+)
 _UNRELATED = re.compile(r"\b(weather|tomorrow|joke|poem|recipe|stock price)\b", re.I)
 _WRITE_REQUEST = re.compile(
     r"\b(delete|drop|truncate|update|insert|alter|grant|revoke|merge|"
@@ -121,6 +148,16 @@ class AgentState(TypedDict, total=False):
     plan_policy_fp: str | None
     semantic_issue_code: str | None
     semantic_issue_message: str | None
+    original_question: str
+    session_id: str | None
+    turn_type: str
+    context_used: bool
+    prior_sql: str | None
+    context_turn_count: int
+    pending_clarification_after: bool
+    requested_chart_type: str | None
+    base_question: str
+    refinements: tuple[tuple[str, str], ...]
 
 
 def _new_model() -> LLMRouter:
@@ -138,12 +175,18 @@ class AgentService:
         owner_id: UUID | None = None,
         plan_cache: QueryPlanCache | None = None,
         coalescer: InFlightCoalescer | None = None,
+        session_id: str | None = None,
+        conv_store: ConversationStore | None = None,
     ) -> None:
         self.context = context
         self.owner_id = (
             owner_id
             if owner_id is not None
             else (context.owner_id if context is not None else None)
+        )
+        self.session_id = sanitize_session_id(session_id)
+        self._conversation_store = (
+            conv_store if conv_store is not None else conversation_store
         )
         self._plan_cache = plan_cache if plan_cache is not None else query_plan_cache
         self._coalescer = coalescer if coalescer is not None else in_flight_coalescer
@@ -395,20 +438,43 @@ class AgentService:
     async def _classify_intent(self, state: AgentState) -> None:
         question = state["question"]
         is_write = bool(_WRITE_REQUEST.search(question))
+        turn_type = state.get("turn_type", "independent")
         if is_write:
+            state["cache_status"] = "not_applicable"
             decision = IntentDecision(intent="unsupported_question")
         elif _UNRELATED.search(question):
+            state["cache_status"] = "not_applicable"
             decision = IntentDecision(intent="unsupported_question")
-        elif _AMBIGUOUS.search(question) and not re.search(
-            r"\b(by|highest|revenue|sales|count)\b", question, re.I
+        elif (
+            turn_type != "clarification_response"
+            and _AMBIGUOUS_RATE.search(question)
+            and not _EXPLICIT_RATE_BASIS.search(question)
         ):
+            state["cache_status"] = "not_applicable"
+            decision = IntentDecision(
+                intent="clarification_required",
+                clarification=(
+                    "This rate can be calculated in multiple ways (for example, "
+                    "event/order-based, item-based, quantity-based, or value-based). "
+                    "Which definition would you like to use?"
+                ),
+            )
+        elif (
+            turn_type != "clarification_response"
+            and _AMBIGUOUS.search(question)
+            and not re.search(r"\b(by|highest|revenue|sales|count)\b", question, re.I)
+        ):
+            state["cache_status"] = "not_applicable"
             decision = IntentDecision(
                 intent="clarification_required",
                 clarification="Which metric should define the ranking?",
             )
-        elif _DIRECT_SCHEMA.search(question) and re.search(
-            r"\b(available|exist|list|show|what)\b", question, re.I
+        elif (
+            turn_type != "clarification_response"
+            and _DIRECT_SCHEMA.search(question)
+            and re.search(r"\b(available|exist|list|show|what)\b", question, re.I)
         ):
+            state["cache_status"] = "not_applicable"
             decision = IntentDecision(intent="schema_exploration")
         else:
             if settings.query_plan_cache_enabled and not state.get(
@@ -455,32 +521,36 @@ class AgentService:
                         state["plan_key"] = plan_key
                         state["plan_schema_fp"] = schema_fp
                         state["plan_policy_fp"] = policy_fp
-            try:
-                decision, model, usage = await self._task_model(
-                    "intent"
-                ).generate_structured(
-                    GenerationPrompt(
-                        system_instruction=(
-                            "Classify the data question as analytical_query, "
-                            "schema_exploration, clarification_required, or "
-                            "unsupported_question. "
-                            "Legitimate read-only filtering or lookup questions over "
-                            "the dataset are analytical_query even if the filter "
-                            "value may match zero rows (e.g. a nonexistent literal "
-                            "name or country). "
-                            "Classify destructive requests (delete, drop, update, "
-                            "insert), non-data requests (weather, jokes, recipes), "
-                            "and off-topic questions as unsupported_question. "
-                            "Ask for clarification when a business metric is missing. "
-                            "Do not answer the question or generate SQL."
+            if turn_type == "clarification_response":
+                decision = IntentDecision(intent="analytical_query")
+            else:
+                try:
+                    decision, model, usage = await self._task_model(
+                        "intent"
+                    ).generate_structured(
+                        GenerationPrompt(
+                            system_instruction=(
+                                "Classify the data question as analytical_query, "
+                                "schema_exploration, clarification_required, or "
+                                "unsupported_question. "
+                                "Legitimate read-only filtering or lookup questions "
+                                "over the dataset are analytical_query even if the "
+                                "filter value may match zero rows (e.g. a nonexistent "
+                                "literal name or country). "
+                                "Classify destructive requests (delete, drop, update, "
+                                "insert), non-data requests (weather, jokes, recipes), "
+                                "and off-topic questions as unsupported_question. "
+                                "Ask for clarification when a business metric is "
+                                "missing. "
+                                "Do not answer the question or generate SQL."
+                            ),
+                            user_content=json.dumps({"question": question}),
                         ),
-                        user_content=json.dumps({"question": question}),
-                    ),
-                    IntentDecision,
-                )
-            finally:
-                self._flush_router_attempts(state)
-            self._add_usage(state, usage, model)
+                        IntentDecision,
+                    )
+                finally:
+                    self._flush_router_attempts(state)
+                self._add_usage(state, usage, model)
         state["intent"] = decision.intent
         if decision.intent == "clarification_required":
             state["status"] = "clarification_required"
@@ -563,8 +633,11 @@ class AgentService:
         )
 
     async def _generate_sql(self, state: AgentState) -> None:
+        args: dict[str, str] = {"question": state["question"]}
+        if state.get("prior_sql"):
+            args["prior_sql"] = state["prior_sql"]
         draft = GeneratedSQLResult.model_validate(
-            await self._call(state, "generate_sql", {"question": state["question"]})
+            await self._call(state, "generate_sql", args)
         )
         self._add_usage(state, draft.usage, draft.model)
         state["provider_attempts"].extend(draft.provider_attempts)
@@ -924,10 +997,31 @@ class AgentService:
             )
             for item in attempts
         ]
+        turn_type = state.get("turn_type", "independent")
+        context_meta = (
+            ConversationMetadata(
+                session_id=state.get("session_id"),
+                turn_type=turn_type,
+                context_used=bool(state.get("context_used")),
+                resolved_question=(
+                    state["question"]
+                    if state.get("context_used")
+                    and state["question"] != state.get("original_question")
+                    else None
+                ),
+                pending_clarification=bool(state.get("pending_clarification_after")),
+                context_turn_count=state.get("context_turn_count", 0),
+                requested_chart_type=state.get("requested_chart_type"),
+            )
+            if state.get("session_id")
+            or state.get("context_used")
+            or turn_type != "independent"
+            else None
+        )
         return AgentResponse(
             request_id=state["request_id"],
             status=state["status"],
-            question=state["question"],
+            question=state.get("original_question") or state["question"],
             intent=state["intent"],
             answer=state["final_answer"],
             sql=state["validated_sql"] if state["status"] == "completed" else None,
@@ -936,6 +1030,7 @@ class AgentService:
             if state["status"] == "completed"
             else None,
             analysis=state.get("analysis") if state["status"] == "completed" else None,
+            context=context_meta,
             agent=AgentMetadata(
                 retry_count=state["retry_count"],
                 tool_call_count=state["tool_call_count"],
@@ -959,9 +1054,140 @@ class AgentService:
 
     async def ask(self, request: AgentAskRequest) -> AgentResponse:
         started = perf_counter()
+        request_id = request_id_var.get() or str(uuid4())
+        fp_context = self._fingerprint_context()
+        effective_session = sanitize_session_id(request.session_id) or self.session_id
+        if request.reset_context and effective_session:
+            self._conversation_store.reset_session(
+                owner_id=self.owner_id,
+                session_id=effective_session,
+                connection_id=fp_context.connection_id,
+            )
+        schema_fp_peek = fp_context.peek_schema_fingerprint()
+        last_turn, pending_clarification, turn_count = (
+            self._conversation_store.get_snapshot(
+                owner_id=self.owner_id,
+                session_id=effective_session,
+                connection_id=fp_context.connection_id,
+                dialect=self._dialect,
+                credential_version=fp_context.credential_version,
+                schema_fingerprint=schema_fp_peek,
+            )
+        )
+        resolution = resolve_turn(
+            request.question,
+            last_turn=last_turn,
+            pending_clarification=pending_clarification,
+            turn_count=turn_count,
+        )
+        if resolution.clear_pending_immediately and effective_session:
+            self._conversation_store.clear_pending_clarification(
+                owner_id=self.owner_id,
+                session_id=effective_session,
+                connection_id=fp_context.connection_id,
+            )
+        if resolution.turn_type == "reset":
+            if effective_session:
+                self._conversation_store.reset_session(
+                    owner_id=self.owner_id,
+                    session_id=effective_session,
+                    connection_id=fp_context.connection_id,
+                )
+            record_conversation_event("reset", "reset")
+            return AgentResponse(
+                request_id=request_id,
+                status="completed",
+                question=request.question,
+                intent="clarification_required",
+                answer="Conversation context cleared. Ask a new analytical question.",
+                sql=None,
+                validation=None,
+                result=None,
+                analysis=None,
+                context=ConversationMetadata(
+                    session_id=effective_session,
+                    turn_type="reset",
+                    context_used=False,
+                    pending_clarification=False,
+                    context_turn_count=0,
+                ),
+                agent=AgentMetadata(retry_count=0, tool_call_count=0, trace=[]),
+                metrics=AgentMetrics(
+                    total_latency_ms=round((perf_counter() - started) * 1000, 2),
+                    cache_status="not_applicable",
+                ),
+            )
+        if resolution.needs_clarification:
+            record_conversation_event(resolution.turn_type, "clarification")
+            return AgentResponse(
+                request_id=request_id,
+                status="clarification_required",
+                question=request.question,
+                intent="clarification_required",
+                answer=resolution.needs_clarification,
+                sql=None,
+                validation=None,
+                result=None,
+                analysis=None,
+                context=ConversationMetadata(
+                    session_id=effective_session,
+                    turn_type=resolution.turn_type,
+                    context_used=False,
+                    pending_clarification=False,
+                    context_turn_count=turn_count,
+                    requested_chart_type=resolution.requested_chart_type,
+                ),
+                agent=AgentMetadata(retry_count=0, tool_call_count=0, trace=[]),
+                metrics=AgentMetrics(
+                    total_latency_ms=round((perf_counter() - started) * 1000, 2),
+                    cache_status="not_applicable",
+                ),
+            )
+        if resolution.turn_type == "presentation_only":
+            chart_label = (resolution.requested_chart_type or "table").replace("_", " ")
+            record_conversation_event("presentation_only", "used")
+            return AgentResponse(
+                request_id=request_id,
+                status="completed",
+                question=request.question,
+                intent="analytical_query",
+                answer=(
+                    f"Switched display view to {chart_label}. "
+                    "No new query or LLM call was needed."
+                ),
+                sql=resolution.prior_sql,
+                validation=None,
+                result=None,
+                analysis=None,
+                context=ConversationMetadata(
+                    session_id=effective_session,
+                    turn_type="presentation_only",
+                    context_used=True,
+                    resolved_question=resolution.resolved_question,
+                    pending_clarification=False,
+                    context_turn_count=turn_count,
+                    requested_chart_type=resolution.requested_chart_type,
+                ),
+                agent=AgentMetadata(retry_count=0, tool_call_count=0, trace=[]),
+                metrics=AgentMetrics(
+                    total_latency_ms=round((perf_counter() - started) * 1000, 2),
+                    cache_status="not_applicable",
+                    skipped_llm_calls=0,
+                ),
+            )
         state: AgentState = {
-            "request_id": request_id_var.get() or str(uuid4()),
-            "question": request.question,
+            "request_id": request_id,
+            "question": resolution.resolved_question,
+            "original_question": request.question,
+            "base_question": resolution.base_question or request.question,
+            "refinements": resolution.refinements,
+            "session_id": effective_session,
+            "turn_type": resolution.turn_type,
+            "context_used": resolution.context_used,
+            "prior_sql": resolution.prior_sql,
+            "context_turn_count": turn_count,
+            "pending_clarification_after": False,
+            "requested_chart_type": None,
             "intent": None,
             "available_tools": (),
             "selected_tools": (),
@@ -1063,5 +1289,78 @@ class AgentService:
             request_id_var.reset(request_token)
         if state.get("skipped_llm_calls", 0) > 0 and state.get("cache_type"):
             record_llm_calls_skipped(state["cache_type"], state["skipped_llm_calls"])
+        # Persist bounded validated metadata (never raw result rows) for follow-ups.
+        if effective_session:
+            schema_fp_save = (
+                state.get("plan_schema_fp") or fp_context.peek_schema_fingerprint()
+            )
+            if (
+                state["status"] == "completed"
+                and state.get("validated_sql")
+                and not state.get("semantic_issue_code")
+            ):
+                rows = state.get("execution_result")
+                analysis = state.get("analysis")
+                new_count = self._conversation_store.record_turn(
+                    owner_id=self.owner_id,
+                    session_id=effective_session,
+                    connection_id=fp_context.connection_id,
+                    dialect=self._dialect,
+                    credential_version=fp_context.credential_version,
+                    schema_fingerprint=schema_fp_save,
+                    turn=ConversationTurn(
+                        original_question=state.get("original_question")
+                        or state["question"],
+                        resolved_question=state["question"],
+                        sql=state["validated_sql"],
+                        columns=tuple(rows.columns) if rows else (),
+                        row_count=rows.returned_row_count if rows else 0,
+                        recommended_chart=(
+                            analysis.recommended_chart.type if analysis else None
+                        ),
+                        base_question=state.get("base_question")
+                        or state.get("original_question")
+                        or state["question"],
+                        refinements=state.get("refinements", ()),
+                    ),
+                )
+                state["context_turn_count"] = new_count
+                record_conversation_event(
+                    state.get("turn_type", "independent"),
+                    "used" if state.get("context_used") else "fresh",
+                )
+            elif state["status"] == "clarification_required":
+                self._conversation_store.set_pending_clarification(
+                    owner_id=self.owner_id,
+                    session_id=effective_session,
+                    connection_id=fp_context.connection_id,
+                    dialect=self._dialect,
+                    credential_version=fp_context.credential_version,
+                    schema_fingerprint=schema_fp_save,
+                    original_question=state.get("original_question")
+                    or state["question"],
+                    clarification_prompt=state["final_answer"],
+                    base_question=state.get("base_question")
+                    or state.get("original_question")
+                    or state["question"],
+                    refinements=state.get("refinements", ()),
+                )
+                state["pending_clarification_after"] = True
+                record_conversation_event(
+                    state.get("turn_type", "independent"), "clarification"
+                )
+            elif state["status"] in {"failed", "timeout", "budget_exceeded"}:
+                # Preserve pending clarification and last valid turn so users can retry
+                # transient execution failures without restating the original question.
+                state["pending_clarification_after"] = (
+                    pending_clarification is not None
+                    and not resolution.clear_pending_immediately
+                )
+            elif resolution.clear_pending:
+                self._conversation_store.clear_pending_clarification(
+                    owner_id=self.owner_id,
+                    session_id=effective_session,
+                    connection_id=fp_context.connection_id,
+                )
         record_agent(state["status"], state["retry_count"])
         return self._response(state, (perf_counter() - started) * 1000)
