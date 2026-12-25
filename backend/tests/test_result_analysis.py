@@ -305,3 +305,121 @@ def test_single_row_multi_kpi_and_plural_table_noun():
     )
     assert "orderses" not in plural_tbl.answer
     assert "40 orders" in plural_tbl.answer
+
+
+def test_dp003_non_additive_sql_ast_and_camelcase_omit_totals_and_shares():
+    # Alias hides "avg", so SQL AST MUST detect AVG(Total) as non-additive.
+    by_ast = analyze_query_result(
+        "Show the average invoice total by country.",
+        (
+            "SELECT BillingCountry, ROUND(AVG(Total), 2) AS invoice_total "
+            "FROM Invoice GROUP BY BillingCountry ORDER BY invoice_total DESC"
+        ),
+        _rows(
+            ["BillingCountry", "invoice_total"],
+            [
+                ["Chile", 6.66],
+                ["Ireland", 6.52],
+                ["Hungary", 6.52],
+                ["Argentina", 5.37],
+                ["Australia", 5.37],
+                ["Belgium", 5.37],
+            ],
+        ),
+    )
+    assert "pie" not in by_ast.recommended_chart.compatible_types
+    assert not any(i.type == "distribution" for i in by_ast.insights)
+    assert not any(k.label.lower() == "total" for k in by_ast.kpis)
+    assert any(k.label.lower().startswith("lowest") for k in by_ast.kpis)
+    assert any("non-additive" in w.lower() for w in by_ast.warnings)
+    assert "137." not in by_ast.answer
+    assert "Chile" in by_ast.answer
+    assert "6.66" in by_ast.answer
+    assert "5.37" in by_ast.answer
+
+    # CamelCase alias without SQL AVG still flagged non-additive.
+    by_camel = analyze_query_result(
+        "Show average invoice total by country",
+        "SELECT Country, AverageTotal FROM summary",
+        _rows(["Country", "AverageTotal"], [["Chile", 6.66], ["Belgium", 5.37]]),
+    )
+    assert "pie" not in by_camel.recommended_chart.compatible_types
+    assert not any(i.type == "distribution" for i in by_camel.insights)
+    assert not any(k.label.lower() == "total" for k in by_camel.kpis)
+
+
+def test_dp004_single_row_multi_kpi_recommends_kpi_never_scatter():
+    summary = analyze_query_result(
+        "Show the total number of invoices and total invoice revenue.",
+        "SELECT COUNT(*) AS invoice_count, SUM(Total) AS total_revenue FROM Invoice",
+        _rows(["invoice_count", "total_revenue"], [[412, 2328.6]]),
+    )
+    assert summary.pattern == "scalar"
+    assert summary.recommended_chart.type == "kpi"
+    assert summary.recommended_chart.compatible_types == ["kpi", "table"]
+    assert "scatter" not in summary.recommended_chart.compatible_types
+    assert "line" not in summary.recommended_chart.compatible_types
+    assert len(summary.kpis) == 2
+    assert summary.kpis[0].value == 412
+    assert summary.kpis[1].value == 2328.6
+
+
+def test_dp005_natural_entities_duration_label_and_unambiguous_comparison():
+    # Customers by country: unambiguous active comparison direction + plural noun.
+    customers = analyze_query_result(
+        "How many customers are in each country?",
+        "SELECT Country, COUNT(*) AS customer_count FROM Customer GROUP BY Country",
+        _rows(
+            ["Country", "customer_count"],
+            [["USA", 13], ["Canada", 8], ["Brazil", 5]],
+        ),
+    )
+    assert "Across 3 countries" in customers.answer
+    assert "country entries" not in customers.answer.lower()
+    comp = next(i for i in customers.insights if i.type == "comparison")
+    assert comp.description == "USA has 5 more customers than Canada (62.5% more)."
+
+    # Artists ranked by album count: resolve ar.Name -> artist (never "name entries").
+    artists = analyze_query_result(
+        "Which artists have the most albums?",
+        (
+            "SELECT ar.Name, COUNT(al.AlbumId) AS album_count "
+            "FROM Artist ar JOIN Album al ON ar.ArtistId = al.ArtistId "
+            "GROUP BY ar.Name ORDER BY album_count DESC"
+        ),
+        _rows(["Name", "album_count"], [["Iron Maiden", 21], ["Led Zeppelin", 14]]),
+    )
+    assert "Across 2 artists" in artists.answer
+    assert "name entries" not in artists.answer.lower()
+    assert artists.insights[0].label == "Top artist"
+
+    # Longest tracks: "Longest track" label & phrasing, LIMIT disclosure preserved.
+    tracks = analyze_query_result(
+        "Show the five longest tracks and their albums.",
+        (
+            "SELECT t.Name, a.Title, t.Milliseconds "
+            "FROM Track t JOIN Album a ON t.AlbumId = a.AlbumId "
+            "ORDER BY t.Milliseconds DESC LIMIT 5"
+        ),
+        _rows(
+            ["Name", "Title", "Milliseconds"],
+            [
+                ["Occupation / Precipice", "Battlestar Galactica, Season 3", 5286953],
+                ["Through a Looking Glass", "Lost, Season 3", 5088838],
+            ],
+        ),
+    )
+    assert tracks.insights[0].label == "Longest track"
+    assert "is the longest track at 1h 28m 7s" in tracks.answer
+    assert "Among the 2 returned tracks" in tracks.answer
+    assert any("LIMIT" in w for w in tracks.warnings)
+    assert "pie" not in tracks.recommended_chart.compatible_types
+
+    # Runner-up with zero avoids division by zero.
+    zero_runner = analyze_query_result(
+        "How many tickets are in each queue?",
+        "SELECT queue, COUNT(*) AS cnt FROM tickets GROUP BY queue",
+        _rows(["queue", "cnt"], [["Billing", 5], ["Sales", 0]]),
+    )
+    zcomp = next(i for i in zero_runner.insights if i.type == "comparison")
+    assert "%" not in zcomp.description
