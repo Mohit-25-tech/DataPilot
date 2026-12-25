@@ -60,7 +60,13 @@ export function AuthForm({ mode }: { mode: Mode }) {
     const text =
       code === 'configuration'
         ? 'Authentication is not configured yet. Check your Supabase environment settings.'
-        : 'That confirmation link is invalid or expired. Request a new link or try signing in.'
+        : code === 'expired'
+          ? 'This confirmation link is expired or was already used. If your email is already confirmed, sign in below; otherwise sign up again to request a new link.'
+          : code === 'pkce'
+            ? 'Confirmation could not start a session in this browser (for example, if the link opened in a different browser or app). If your email is already confirmed, sign in below.'
+            : code === 'recovery_expired'
+              ? 'This password reset link is invalid or expired. Request a new link from the Forgot password page.'
+              : 'That confirmation link is invalid or expired. Request a new link or try signing in.'
     const id = window.setTimeout(() => setError(text), 0)
     return () => window.clearTimeout(id)
   }, [mode])

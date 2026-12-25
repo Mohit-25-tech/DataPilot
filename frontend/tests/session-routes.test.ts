@@ -29,6 +29,32 @@ it('routes a recovery token to password update without accepting an external red
   expect(response.headers.get('location')).toBe('http://localhost:3001/auth/reset-password')
 })
 
+it('forwards session cookies captured during callback onto the redirect response', async () => {
+  createClient.mockImplementationOnce(async (pendingCookies?: Array<{ name: string; value: string; options: Record<string, unknown> }>) => {
+    pendingCookies?.push({ name: 'sb-test-auth', value: 'cookie-val', options: { path: '/', httpOnly: true } })
+    return { auth: { exchangeCodeForSession, verifyOtp, signOut } }
+  })
+  const response = await callback(new NextRequest('http://localhost:3001/auth/callback?code=valid'))
+  expect(response.headers.get('location')).toBe('http://localhost:3001/app')
+  expect(response.headers.get('set-cookie')).toContain('sb-test-auth=cookie-val')
+})
+
+it('distinguishes expired, pkce, recovery, and generic confirmation callback failures', async () => {
+  const expiredQuery = await callback(new NextRequest('http://localhost:3001/auth/callback?error=access_denied&error_code=otp_expired'))
+  expect(expiredQuery.headers.get('location')).toBe('http://localhost:3001/login?error=expired')
+
+  exchangeCodeForSession.mockResolvedValueOnce({ error: { code: 'pkce_code_verifier_not_found', message: 'PKCE code verifier not found in storage.' } })
+  const pkce = await callback(new NextRequest('http://localhost:3001/auth/callback?code=abc'))
+  expect(pkce.headers.get('location')).toBe('http://localhost:3001/login?error=pkce')
+
+  exchangeCodeForSession.mockResolvedValueOnce({ error: { code: 'otp_expired', message: 'expired' } })
+  const recovery = await callback(new NextRequest('http://localhost:3001/auth/callback?code=abc&next=/auth/reset-password'))
+  expect(recovery.headers.get('location')).toBe('http://localhost:3001/login?error=recovery_expired')
+
+  const missing = await callback(new NextRequest('http://localhost:3001/auth/callback'))
+  expect(missing.headers.get('location')).toBe('http://localhost:3001/login?error=confirmation')
+})
+
 it('ends the cookie session on logout', async () => {
   const response = await logout(new Request('http://localhost:3001/auth/logout', { method: 'POST' }))
   expect(signOut).toHaveBeenCalledOnce()
