@@ -4,9 +4,22 @@ from uuid import UUID
 
 import pytest
 
+from app.analytics_context import schema_cache
 from app.auth import AuthUser, require_user
 from app.core.config import settings
 from app.main import app
+from app.query_plan_cache import in_flight_coalescer, query_plan_cache
+
+
+@pytest.fixture(autouse=True)
+def isolated_caches():
+    schema_cache.clear()
+    query_plan_cache.clear()
+    in_flight_coalescer.clear()
+    yield
+    schema_cache.clear()
+    query_plan_cache.clear()
+    in_flight_coalescer.clear()
 
 
 @pytest.fixture(autouse=True)
