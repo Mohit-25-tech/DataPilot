@@ -596,3 +596,33 @@ def test_dp014_destructive_write_request_returns_read_only_policy_message(databa
         if sample.name == "datapilot_sql_rejections_total"
     )
     assert after_rejections == before_rejections
+
+
+def test_reusing_agent_service_isolates_router_attempts_per_request(database):
+    from app.llm_router import LLMRouter, ModelAttempt
+
+    _path, engine = database
+
+    class ReusableRouter(LLMRouter):
+        def __init__(self, task="intent", shared_attempts=None):
+            super().__init__(task)
+            if shared_attempts is not None:
+                self.attempts = shared_attempts
+
+        def for_task(self, task):
+            return ReusableRouter(task, self.attempts)
+
+        async def generate_structured(self, prompt, response_schema):
+            self.attempts.append(
+                ModelAttempt("intent", "groq", "m-i", "completed", 10, 5, 3, None)
+            )
+            return IntentDecision(intent="analytical_query"), "m-i", None
+
+    service = AgentService(
+        client_factory=lambda: FakeClient(engine), model=ReusableRouter()
+    )
+    first = asyncio.run(service.ask(AgentAskRequest(question="How many customers?")))
+    second = asyncio.run(service.ask(AgentAskRequest(question="Count customers again")))
+    assert len(first.metrics.provider_attempts) == 1
+    assert len(second.metrics.provider_attempts) == 1
+    assert second.metrics.fallback_count == 0
