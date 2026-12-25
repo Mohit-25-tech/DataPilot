@@ -112,7 +112,7 @@ function withConnection(path: string, connectionId?: string) {
 }
 
 export const api = {
-  health: (signal?: AbortSignal) => request<{ status: string }>('/api/backend/health', { signal }),
+  health: (signal?: AbortSignal) => request<{ status: string }>('/api/backend/health', { signal }, 8000),
   account: (signal?: AbortSignal) => request<AccountProfile>('/api/backend/api/v1/account/me', { signal }),
   updateTheme: (theme: 'dark' | 'light') => request<{ theme: 'dark' | 'light' }>('/api/backend/api/v1/account/preferences', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ theme }) }),
   updatePreferences: (payload: PreferencesUpdateInput) => request<{ theme: 'dark' | 'light'; preferred_connection_id: string; default_chart_type: NonNullable<AccountProfile['default_chart_type']> }>('/api/backend/api/v1/account/preferences', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }),
@@ -153,7 +153,7 @@ export const api = {
   deleteConnection: (id: string) => request<void>(`/api/backend/api/v1/connections/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   testConnection: (payload: ConnectionTestInput) => request<ConnectionTestResponse>('/api/backend/api/v1/connections/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }, 20000),
   testSavedConnection: (id: string) => request<ConnectionTestResponse>(`/api/backend/api/v1/connections/${encodeURIComponent(id)}/test`, { method: 'POST' }, 20000),
-  databaseHealth: (signal?: AbortSignal, connectionId?: string) => request<DatabaseHealth>(withConnection('/api/backend/api/v1/database/health', connectionId), { signal }),
+  databaseHealth: (signal?: AbortSignal, connectionId?: string) => request<DatabaseHealth>(withConnection('/api/backend/api/v1/database/health', connectionId), { signal }, 8000),
   tables: (signal?: AbortSignal, connectionId?: string) => request<TablesResponse>(withConnection('/api/backend/api/v1/database/tables', connectionId), { signal }),
   schema: (signal?: AbortSignal, connectionId?: string) => request<SchemaResponse>(withConnection('/api/backend/api/v1/database/schema', connectionId), { signal }),
   ask: (question: string, signal?: AbortSignal, connectionId?: string) => request<AgentResponse>('/api/backend/api/v1/agent/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(connectionId && connectionId !== 'demo' ? { question, connection_id: connectionId } : { question }), signal }, 100000),

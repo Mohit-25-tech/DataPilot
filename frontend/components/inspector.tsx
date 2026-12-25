@@ -55,8 +55,37 @@ export function Inspector() {
 
   const response = history.find(item => item.request_id === selected) || history[0]
   const trace = response?.agent.trace || []
-  const maxStepMs = Math.max(1, ...trace.map(step => Math.max(0, step.duration_ms || 0)))
-  const nodeCount = trace.filter(item => item.node !== 'llm_attempt').length
+  const stageSteps = trace.filter(item => item.node !== 'llm_attempt')
+  const llmTraceItems = trace.filter(item => item.node === 'llm_attempt')
+  const taskToNode: Record<string, string> = {
+    intent: 'classify_intent',
+    sql: 'generate_sql',
+    repair: 'repair_sql',
+    answer: 'synthesize_answer',
+  }
+  const llmByStageIndex = new Map<number, typeof llmTraceItems>()
+  const repairStageIndices = stageSteps
+    .map((step, idx) => (step.node === 'repair_sql' ? idx : -1))
+    .filter(idx => idx >= 0)
+  let repairCursor = 0
+  for (const item of llmTraceItems) {
+    const targetNode = taskToNode[item.route || '']
+    if (!targetNode) continue
+    let stageIdx = -1
+    if (targetNode === 'repair_sql' && repairStageIndices.length) {
+      stageIdx = repairStageIndices[Math.min(repairCursor, repairStageIndices.length - 1)]
+      if (item.status === 'completed') repairCursor += 1
+    } else {
+      stageIdx = stageSteps.findIndex(step => step.node === targetNode)
+    }
+    if (stageIdx >= 0) {
+      const existing = llmByStageIndex.get(stageIdx) || []
+      existing.push(item)
+      llmByStageIndex.set(stageIdx, existing)
+    }
+  }
+  const maxStepMs = Math.max(1, ...stageSteps.map(step => Math.max(0, step.duration_ms || 0)))
+  const nodeCount = stageSteps.length
   const sqlValidated = response?.validation?.allowed === true
   const violations = response?.validation?.violations || []
 
@@ -223,13 +252,14 @@ export function Inspector() {
                 </span>
               </div>
 
-              {trace.length ? (
+              {stageSteps.length ? (
                 <ol className="divide-y divide-border">
-                  {trace.map((step, index) => {
+                  {stageSteps.map((step, index) => {
                     const stepKey = `${response.request_id}-${index}`
                     const isExpanded = Boolean(expandedSteps[stepKey])
                     const barPct = Math.max(2, Math.min(100, ((step.duration_ms || 0) / maxStepMs) * 100))
                     const label = step.node.replaceAll('_', ' ')
+                    const nestedLlm = llmByStageIndex.get(index) || []
                     return (
                       <li key={stepKey} className="bg-card">
                         <button
@@ -253,6 +283,11 @@ export function Inspector() {
                                 <span className="text-xs font-semibold text-foreground">{label}</span>
                                 {step.retry_attempt > 0 && (
                                   <Badge variant="warning">Repair #{step.retry_attempt}</Badge>
+                                )}
+                                {nestedLlm.length > 0 && (
+                                  <Badge variant="outline">
+                                    {nestedLlm.length} LLM {nestedLlm.length === 1 ? 'attempt' : 'attempts'}
+                                  </Badge>
                                 )}
                                 {step.code && <Badge variant="warning">{step.code}</Badge>}
                               </div>
@@ -291,7 +326,7 @@ export function Inspector() {
                         </button>
 
                         {isExpanded && (
-                          <div className="border-t border-border bg-surface-2/40 px-4 py-3 text-xs">
+                          <div className="space-y-3 border-t border-border bg-surface-2/40 px-4 py-3 text-xs">
                             <dl className="grid gap-3 sm:grid-cols-3 lg:grid-cols-5">
                               <div>
                                 <dt className="text-[11px] text-muted-foreground">Node</dt>
@@ -316,6 +351,30 @@ export function Inspector() {
                                 </dd>
                               </div>
                             </dl>
+                            {nestedLlm.length > 0 && (
+                              <div className="rounded-md border border-border bg-card p-3">
+                                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                                  <span className="font-semibold text-foreground">Nested LLM attempts</span>
+                                  <span className="text-muted-foreground">
+                                    Overlapping duration inside parent stage — do not sum with node duration
+                                  </span>
+                                </div>
+                                <ul className="mt-2 divide-y divide-border">
+                                  {nestedLlm.map((llm, llmIdx) => (
+                                    <li key={`${stepKey}-llm-${llmIdx}`} className="flex flex-wrap items-center justify-between gap-2 py-1.5 text-[11px]">
+                                      <span className="font-mono text-foreground">
+                                        {llm.tool || 'provider'} ({llm.route || 'task'})
+                                        {llm.code ? <span className="ml-2 text-warning">{llm.code}</span> : null}
+                                      </span>
+                                      <span className="flex items-center gap-2 font-mono text-muted-foreground tabular-nums">
+                                        <StatusBadge status={llm.status} showIcon={false} />
+                                        {formatNumber(llm.duration_ms, 1)} ms
+                                      </span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
                           </div>
                         )}
                       </li>

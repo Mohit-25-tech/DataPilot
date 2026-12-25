@@ -224,15 +224,18 @@ export interface MetricsSummary {
   apiRequests: number
   apiSuccessRate: number | null
   averageLatencyMs: number | null
+  p95LatencyMs?: number | null
   providerRequests: { provider: string; count: number }[]
   inputTokens: number | null
   outputTokens: number | null
   estimatedCostUsd: number | null
   fallbacks: number
+  llmFailures?: number
   guardrailRejections: number
   mcpCalls: number
   mcpAverageLatencyMs: number | null
   sqlTimeouts: number
+  agentOutcomes?: Record<string, number>
   uptimeScope: string
 }
 export interface EvaluationSummary {

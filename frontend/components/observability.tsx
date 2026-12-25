@@ -110,7 +110,7 @@ export function Observability() {
               {
                 label: 'Average latency',
                 value: data?.averageLatencyMs == null ? 'Unavailable' : `${formatNumber(data.averageLatencyMs)} ms`,
-                detail: 'Mean API request duration',
+                detail: data?.p95LatencyMs != null ? `P95 ~${formatNumber(data.p95LatencyMs)} ms (histogram)` : 'Mean API request duration',
                 icon: Clock3,
               },
               {
@@ -197,15 +197,31 @@ export function Observability() {
                   { label: 'Input tokens', value: formatCounter(data?.inputTokens) },
                   { label: 'Output tokens', value: formatCounter(data?.outputTokens) },
                   { label: 'Provider fallbacks', value: formatCounter(data?.fallbacks) },
+                  { label: 'Provider failures', value: formatCounter(data?.llmFailures) },
                 ].map(row => (
-                  <div key={row.label} className="flex items-center justify-between gap-4 py-3.5 text-xs">
+                  <div key={row.label} className="flex items-center justify-between gap-4 py-3 text-xs">
                     <dt className="text-muted-foreground">{row.label}</dt>
                     <dd className="font-mono font-semibold text-foreground tabular-nums">{row.value}</dd>
                   </div>
                 ))}
               </dl>
+              {data?.agentOutcomes && Object.keys(data.agentOutcomes).length > 0 && (
+                <div className="border-t border-border px-4 py-3">
+                  <div className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    Analytical outcomes (distinct from HTTP 2xx)
+                  </div>
+                  <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-[11px]">
+                    {Object.entries(data.agentOutcomes).map(([status, count]) => (
+                      <div key={status} className="flex items-center justify-between gap-2">
+                        <dt className="truncate capitalize text-muted-foreground">{status.replaceAll('_', ' ')}</dt>
+                        <dd className="font-mono font-medium text-foreground tabular-nums">{formatNumber(count)}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </div>
+              )}
               <div className="mt-auto border-t border-border bg-surface-2/50 px-4 py-3 text-[11px] leading-relaxed text-muted-foreground">
-                Counters reflect the active backend process since startup. They are not billing records or historical trend lines.
+                Counters reflect the active backend process since startup. Unavailable model pricing is shown as Unavailable rather than $0.00.
               </div>
             </section>
           </div>

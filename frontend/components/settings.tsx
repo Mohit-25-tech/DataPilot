@@ -8,6 +8,7 @@ import {
   Database,
   LockKeyhole,
   Moon,
+  RefreshCw,
   Server,
   SlidersHorizontal,
   Sun,
@@ -35,10 +36,17 @@ type ChartPref = 'auto' | 'kpi' | 'bar' | 'line' | 'pie' | 'scatter' | 'table'
 export function Settings() {
   const queryClient = useQueryClient()
   const { activeConnectionId } = useActiveConnection()
-  const backend = useQuery({ queryKey: ['health'], queryFn: ({ signal }) => api.health(signal) })
+  const backend = useQuery({
+    queryKey: ['health'],
+    queryFn: ({ signal }) => api.health(signal),
+    retry: false,
+    staleTime: 10_000,
+  })
   const database = useQuery({
     queryKey: ['database-health', activeConnectionId],
     queryFn: ({ signal }) => api.databaseHealth(signal, activeConnectionId),
+    retry: false,
+    staleTime: 10_000,
   })
   const account = useQuery({
     queryKey: ['account'],
@@ -112,9 +120,23 @@ export function Settings() {
       />
 
       <section className="overflow-hidden rounded-lg border border-border bg-card">
-        <div className="flex items-center gap-2 border-b border-border bg-surface-2 px-4 py-3">
-          <UserCheck className="h-4 w-4 text-primary" aria-hidden="true" />
-          <h2 className="text-sm font-semibold text-foreground">Account & service health</h2>
+        <div className="flex items-center justify-between gap-2 border-b border-border bg-surface-2 px-4 py-3">
+          <div className="flex items-center gap-2">
+            <UserCheck className="h-4 w-4 text-primary" aria-hidden="true" />
+            <h2 className="text-sm font-semibold text-foreground">Account & service health</h2>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              void backend.refetch()
+              void database.refetch()
+              void account.refetch()
+            }}
+            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-card px-2 py-1 text-[11px] font-medium text-muted-foreground transition-colors hover:border-border-strong hover:text-foreground"
+          >
+            <RefreshCw className={cn('h-3 w-3', (backend.isFetching || database.isFetching) && 'animate-spin')} aria-hidden="true" />
+            Check health
+          </button>
         </div>
         <div className="divide-y divide-border">
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
@@ -126,8 +148,24 @@ export function Settings() {
               </div>
             </div>
             <StatusBadge
-              status={backend.isPending ? 'pending' : backend.isSuccess ? 'connected' : 'unavailable'}
-              label={backend.isPending ? 'Checking' : backend.isSuccess ? 'Connected' : 'Unavailable'}
+              status={
+                backend.isPending
+                  ? 'pending'
+                  : backend.isError
+                    ? 'error'
+                    : backend.isSuccess
+                      ? 'connected'
+                      : 'unavailable'
+              }
+              label={
+                backend.isPending
+                  ? 'Checking'
+                  : backend.isError
+                    ? 'Error'
+                    : backend.isSuccess
+                      ? 'Connected'
+                      : 'Unavailable'
+              }
             />
           </div>
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
@@ -136,13 +174,33 @@ export function Settings() {
               <div className="min-w-0">
                 <div className="text-xs font-semibold text-foreground">Analytics database</div>
                 <p className="text-[11px] text-muted-foreground">
-                  {database.data?.database_type ? `Dialect: ${database.data.database_type}` : 'Connection status'}
+                  {database.data?.database_type
+                    ? `Dialect: ${database.data.database_type}`
+                    : database.isError
+                      ? 'Health check failed — click Check health to retry'
+                      : 'Connection status'}
                 </p>
               </div>
             </div>
             <StatusBadge
-              status={database.isPending ? 'pending' : database.data?.available ? 'connected' : 'unavailable'}
-              label={database.isPending ? 'Checking' : database.data?.available ? 'Connected' : 'Unavailable'}
+              status={
+                database.isPending
+                  ? 'pending'
+                  : database.isError
+                    ? 'error'
+                    : database.data?.available
+                      ? 'connected'
+                      : 'unavailable'
+              }
+              label={
+                database.isPending
+                  ? 'Checking'
+                  : database.isError
+                    ? 'Error'
+                    : database.data?.available
+                      ? 'Connected'
+                      : 'Unavailable'
+              }
             />
           </div>
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
