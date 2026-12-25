@@ -287,11 +287,13 @@ async def get_table_details(table_name: str) -> TableInfo:
 
 
 @mcp.tool(annotations=_MODEL_READ)
-async def generate_sql(question: str) -> GeneratedSQLResult:
+async def generate_sql(
+    question: str, prior_sql: str | None = None
+) -> GeneratedSQLResult:
     """Draft SQL from approved schema; output is unvalidated and never executed here."""
 
     async def operation() -> GeneratedSQLResult:
-        request = QueryGenerationRequest(question=question)
+        request = QueryGenerationRequest(question=question, prior_sql=prior_sql)
         context = _active_context()
         service = (
             get_text_to_sql_service(context)
