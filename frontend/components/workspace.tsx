@@ -13,6 +13,7 @@ import {
   Database,
   Lightbulb,
   Loader2,
+  MessageSquarePlus,
   PanelRightClose,
   PanelRightOpen,
   Send,
@@ -103,7 +104,9 @@ function ExecutionDetailsContent({ latest, dialect }: { latest: AgentResponse | 
   )
 
   const isVerifiedNoLlm =
-    (latest.metrics.cache_status === 'plan_hit' || latest.metrics.cache_status === 'coalesced') &&
+    (latest.metrics.cache_status === 'plan_hit' ||
+      latest.metrics.cache_status === 'coalesced' ||
+      latest.metrics.cache_status === 'not_applicable') &&
     latest.metrics.provider_attempts.length === 0
 
   return (
@@ -181,7 +184,9 @@ function ExecutionDetailsContent({ latest, dialect }: { latest: AgentResponse | 
                 ? 'Hit (fresh rows)'
                 : latest.metrics.cache_status === 'coalesced'
                   ? 'Coalesced (fresh rows)'
-                  : 'Miss'}
+                  : latest.metrics.cache_status === 'not_applicable'
+                    ? 'Not applicable'
+                    : 'Miss'}
             </dd>
           </div>
           {(latest.metrics.skipped_llm_calls ?? 0) > 0 && (
@@ -275,9 +280,10 @@ function ExecutionDetailsContent({ latest, dialect }: { latest: AgentResponse | 
 
 export function Workspace() {
   const queryClient = useQueryClient()
-  const { history, add } = useHistory()
+  const { history, add, conversationId, resetConversation } = useHistory()
   const { activeConnectionId } = useActiveConnection()
   const [question, setQuestion] = useState('')
+  const [forcedChart, setForcedChart] = useState<'kpi' | 'bar' | 'line' | 'pie' | 'scatter' | 'table' | null>(null)
   const [error, setError] = useState<{ title: string; message: string; retryable: boolean } | null>(null)
   const [cancelledNote, setCancelledNote] = useState(false)
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
@@ -317,10 +323,24 @@ export function Workspace() {
   }, [])
 
   const mutation = useMutation({
-    mutationFn: ({ text, connectionId, signal }: { text: string; connectionId: string; signal: AbortSignal }) =>
-      connectionId === 'demo' ? api.ask(text, signal) : api.ask(text, signal, connectionId),
+    mutationFn: ({ text, connectionId, sessionId, signal }: { text: string; connectionId: string; sessionId: string; signal: AbortSignal }) =>
+      api.ask(text, signal, connectionId, sessionId),
     onSuccess: (response, variables) => {
       setRequestConnections(prev => ({ ...prev, [response.request_id]: variables.connectionId }))
+      if (response.context?.turn_type === 'reset') {
+        setForcedChart(null)
+        resetConversation()
+        toast.success('Started a new conversation')
+        return
+      }
+      if (response.context?.turn_type === 'presentation_only' && response.context.requested_chart_type) {
+        const mapped = response.context.requested_chart_type === 'horizontal_bar'
+          ? 'bar'
+          : response.context.requested_chart_type
+        setForcedChart(mapped)
+      } else if (response.result) {
+        setForcedChart(null)
+      }
       add(response)
       setError(null)
       setCancelledNote(false)
@@ -374,16 +394,21 @@ export function Workspace() {
 
   const saveChartMutation = useMutation({
     mutationFn: async (item: AgentResponse) => {
+      const resolvedQuestion = item.context?.resolved_question || item.question
+      const rec = item.analysis?.recommended_chart
       const saved = await api.createSavedQuery({
-        title: chartTitle.trim() || item.question.slice(0, 80),
-        question: item.question,
+        title: chartTitle.trim() || resolvedQuestion.slice(0, 80),
+        question: resolvedQuestion,
         sql_text: item.status === 'completed' ? item.sql : null,
         connection_id: requestConnections[item.request_id] || activeConnectionId,
       })
       return api.createVisualization({
         saved_query_id: saved.id,
-        title: chartTitle.trim() || item.question.slice(0, 80),
+        title: chartTitle.trim() || resolvedQuestion.slice(0, 80),
         chart_type: chartType,
+        ...(rec && (rec.x_key || rec.y_key)
+          ? { config: { x_key: rec.x_key ?? null, y_key: rec.y_key ?? null } }
+          : {}),
       })
     },
     onSuccess: () => {
@@ -401,6 +426,21 @@ export function Workspace() {
   })
 
   const latest = history[0]
+  const latestWithResult = history.find(item => item.result != null)
+  const latestContext = latest?.context
+  const activeTurnCount = latestContext?.context_turn_count ?? 0
+  const awaitingClarification = Boolean(latestContext?.pending_clarification)
+
+  function handleNewConversation() {
+    const oldSession = conversationId
+    setForcedChart(null)
+    setError(null)
+    setCancelledNote(false)
+    setSaveNotice('')
+    setQuestion('')
+    resetConversation()
+    void api.resetConversation(oldSession, activeConnectionId).catch(() => undefined)
+  }
 
   function send(text = question) {
     // Collapse multiline composer line breaks/tabs so Shift+Enter works with strict backend control-character validation.
@@ -413,7 +453,7 @@ export function Workspace() {
     setQuestion('')
     setError(null)
     setCancelledNote(false)
-    mutation.mutate({ text: normalized, connectionId: activeConnectionId, signal: controller.signal })
+    mutation.mutate({ text: normalized, connectionId: activeConnectionId, sessionId: conversationId, signal: controller.signal })
   }
 
   function submit(event: FormEvent) {
@@ -429,6 +469,17 @@ export function Workspace() {
         badge={<StatusBadge status="connected" label="Guardrailed" showIcon />}
         actions={
           <>
+            {history.length > 0 && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={handleNewConversation}
+                disabled={mutation.isPending}
+              >
+                <MessageSquarePlus className="h-3.5 w-3.5" aria-hidden="true" />
+                New conversation
+              </Button>
+            )}
             <Button
               size="sm"
               variant="outline"
@@ -504,7 +555,7 @@ export function Workspace() {
                 )}
 
                 <p className="mt-4 border-t border-border pt-3 text-[11px] text-muted-foreground">
-                  Read-only AST-validated execution. Each question runs independently against the active database (no hidden cross-query memory).
+                  Read-only AST-validated execution. Session context retains validated query metadata only (no raw result rows).
                 </p>
               </div>
             )}
@@ -553,6 +604,13 @@ export function Workspace() {
                     </div>
 
                     <p className="whitespace-pre-wrap text-sm leading-relaxed text-foreground">{item.answer}</p>
+
+                    {item.context?.context_used && item.context.resolved_question && (
+                      <p className="rounded-md border border-border/80 bg-surface-2/60 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+                        <span className="font-semibold text-foreground">Resolved as:</span>{' '}
+                        {item.context.resolved_question}
+                      </p>
+                    )}
 
                     {item.status === 'completed' &&
                       item.analysis &&
@@ -651,17 +709,18 @@ export function Workspace() {
             )}
           </div>
 
-          {latest?.result && (
+          {latestWithResult?.result && (
             <div className="space-y-2">
               {error && (
                 <p className="text-[11px] font-medium text-muted-foreground">
-                  Showing results from the previous completed query: “{latest.question}”
+                  Showing results from the previous completed query: “{latestWithResult.question}”
                 </p>
               )}
               <QueryResults
-                key={latest.request_id}
-                response={latest}
+                key={`${latestWithResult.request_id}-${forcedChart || 'auto'}`}
+                response={latestWithResult}
                 preferredChart={preferredChart}
+                forcedChart={forcedChart}
               />
             </div>
           )}
@@ -690,7 +749,8 @@ export function Workspace() {
                   size="sm"
                   variant="outline"
                   onClick={() => {
-                    setChartTitle(latest.question.slice(0, 80))
+                    const resolvedQuestion = latest.context?.resolved_question || latest.question
+                    setChartTitle(resolvedQuestion.slice(0, 80))
                     setChartType(toSavedChartType(latest.analysis?.recommended_chart.type))
                     setChartDialogOpen(true)
                   }}
@@ -730,14 +790,27 @@ export function Workspace() {
                       send()
                     }
                   }}
-                  placeholder={`Ask an independent question about ${activeDbName}…`}
+                  placeholder={
+                    awaitingClarification
+                      ? 'Reply to clarify your question…'
+                      : history.length > 0
+                        ? `Ask a follow-up or a new question about ${activeDbName}…`
+                        : `Ask a question or follow up on ${activeDbName}…`
+                  }
                   maxLength={2000}
                   rows={2}
                   disabled={mutation.isPending}
                   className="w-full resize-none border-0 bg-transparent px-1 py-1 text-sm text-foreground outline-none placeholder:text-muted-foreground disabled:opacity-60"
                 />
                 <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5">
-                  <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
+                    {awaitingClarification ? (
+                      <span className="font-medium text-warning">Awaiting clarification</span>
+                    ) : activeTurnCount > 0 ? (
+                      <span className="font-medium text-primary">
+                        Context active · {activeTurnCount} turn{activeTurnCount === 1 ? '' : 's'}
+                      </span>
+                    ) : null}
                     <span className="inline-flex items-center gap-1.5 font-mono">
                       <Database className="h-3 w-3 text-primary" aria-hidden="true" />
                       {activeDbName}
