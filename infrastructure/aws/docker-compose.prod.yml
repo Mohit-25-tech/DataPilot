@@ -1,0 +1,129 @@
+# DataPilot Production Docker Compose — Single EC2 (t3.small, ap-south-1).
+# Public ports: ONLY Caddy exposes 80/443. Backend and frontend stay strictly private.
+# Usage on EC2:
+#   docker compose --env-file /opt/datapilot/env/deploy.env -f docker-compose.prod.yml up -d
+
+services:
+  backend:
+    image: ${BACKEND_IMAGE:?Set BACKEND_IMAGE to an immutable ECR image URI}
+    container_name: datapilot-backend
+    restart: unless-stopped
+    env_file:
+      - ${BACKEND_ENV_FILE:-/opt/datapilot/env/backend.env}
+    volumes:
+      - ${CHINOOK_DB_PATH:-/opt/datapilot/data/chinook.sqlite}:/app/data/chinook.sqlite:ro
+      - ${EVAL_REPORT_DIR:-/opt/datapilot/evaluation-reports}:/app/evaluation-reports:ro
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 768m
+    memswap_limit: 1280m
+    cpus: "1.0"
+    networks:
+      - datapilot_internal
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  frontend:
+    image: ${FRONTEND_IMAGE:?Set FRONTEND_IMAGE to an immutable ECR image URI}
+    container_name: datapilot-frontend
+    restart: unless-stopped
+    env_file:
+      - ${FRONTEND_ENV_FILE:-/opt/datapilot/env/frontend.env}
+    environment:
+      BACKEND_URL: http://backend:8000
+      HOSTNAME: 0.0.0.0
+      PORT: "3001"
+    volumes:
+      - ${EVAL_REPORT_DIR:-/opt/datapilot/evaluation-reports}:/app/evaluation-reports:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,noexec,nosuid
+      - /app/.next/cache:size=64m,uid=10001,gid=10001
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    memswap_limit: 768m
+    cpus: "0.75"
+    networks:
+      - datapilot_internal
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3001/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+
+  caddy:
+    image: caddy:2.9-alpine
+    container_name: datapilot-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN:?Set APP_DOMAIN to your DNS hostname}
+      ACME_EMAIL: ${ACME_EMAIL:?Set ACME_EMAIL for Let's Encrypt notifications}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      frontend:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    memswap_limit: 256m
+    cpus: "0.25"
+    networks:
+      - datapilot_internal
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  datapilot_internal:
+    driver: bridge
+
+volumes:
+  caddy_data:
+  caddy_config:

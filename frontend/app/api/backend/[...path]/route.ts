@@ -18,9 +18,19 @@ const WS_DASH_REORDER_RE = new RegExp(`^api\\/v1\\/workspace\\/dashboards\\/${UU
 const WS_DASH_ITEM_DEL_RE = new RegExp(`^api\\/v1\\/workspace\\/dashboards\\/${UUID_PATTERN}\\/items\\/${UUID_PATTERN}$`)
 const WS_DASH_REFRESH_RE = new RegExp(`^api\\/v1\\/workspace\\/dashboards\\/${UUID_PATTERN}\\/refresh$`)
 
+function publicOrigin(request: NextRequest): string {
+  const fwdHost = request.headers.get('x-forwarded-host')?.split(',')[0]?.trim()
+  const fwdProto = request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim()
+  if (fwdHost && fwdProto && (fwdProto === 'http' || fwdProto === 'https') && /^[A-Za-z0-9.:-]+$/.test(fwdHost)) {
+    return `${fwdProto}://${fwdHost}`
+  }
+  return request.nextUrl.origin
+}
+
 function allowed(path: string, method: string) {
   if (method === 'POST') {
     return path === 'api/v1/agent/ask'
+      || path === 'api/v1/agent/conversation/reset'
       || path === 'api/v1/connections'
       || path === 'api/v1/connections/test'
       || path === 'api/v1/workspace/saved-queries'
@@ -73,7 +83,8 @@ async function forward(request: NextRequest, context: { params: Promise<{ path: 
   if (!allowed(target, request.method)) return NextResponse.json({ detail: { message: 'Route not available.' } }, { status: 404 })
   if (['POST', 'PATCH', 'DELETE'].includes(request.method)) {
     const origin = request.headers.get('origin')
-    if (origin && origin !== request.nextUrl.origin) {
+    const expectedOrigin = publicOrigin(request)
+    if (origin && origin !== expectedOrigin) {
       return NextResponse.json({ detail: { message: 'Cross-origin request rejected.' } }, { status: 403 })
     }
   }

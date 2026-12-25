@@ -34,10 +34,20 @@ function redirectWithCookies(url: URL, pendingCookies: PendingCookie[]) {
   return response
 }
 
+function publicBaseUrl(request: NextRequest): string {
+  const fwdHost = request.headers.get('x-forwarded-host')?.split(',')[0]?.trim()
+  const fwdProto = request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim()
+  if (fwdHost && fwdProto && (fwdProto === 'http' || fwdProto === 'https') && /^[A-Za-z0-9.:-]+$/.test(fwdHost)) {
+    return `${fwdProto}://${fwdHost}`
+  }
+  return request.url
+}
+
 export async function GET(request: NextRequest) {
   const pendingCookies: PendingCookie[] = []
   const client = await createClient(pendingCookies)
-  if (!client) return NextResponse.redirect(new URL('/login?error=configuration', request.url))
+  const baseUrl = publicBaseUrl(request)
+  if (!client) return NextResponse.redirect(new URL('/login?error=configuration', baseUrl))
 
   const params = request.nextUrl.searchParams
   const code = params.get('code')
@@ -50,30 +60,30 @@ export async function GET(request: NextRequest) {
 
   if (queryError || queryErrorCode) {
     const reason = classifyCallbackError(null, { isRecovery, queryErrorCode })
-    return redirectWithCookies(new URL(`/login?error=${reason}`, request.url), pendingCookies)
+    return redirectWithCookies(new URL(`/login?error=${reason}`, baseUrl), pendingCookies)
   }
 
   if (code) {
     const { error } = await client.auth.exchangeCodeForSession(code)
-    if (!error) return redirectWithCookies(new URL(next, request.url), pendingCookies)
+    if (!error) return redirectWithCookies(new URL(next, baseUrl), pendingCookies)
     const reason = classifyCallbackError(error, { isRecovery, queryErrorCode })
-    return redirectWithCookies(new URL(`/login?error=${reason}`, request.url), pendingCookies)
+    return redirectWithCookies(new URL(`/login?error=${reason}`, baseUrl), pendingCookies)
   }
 
   if (tokenHash && type && ALLOWED_OTP_TYPES.has(type as AllowedOtpType)) {
     const { error } = await client.auth.verifyOtp({ token_hash: tokenHash, type: type as AllowedOtpType })
     if (!error) {
       return redirectWithCookies(
-        new URL(type === 'recovery' ? '/auth/reset-password' : next, request.url),
+        new URL(type === 'recovery' ? '/auth/reset-password' : next, baseUrl),
         pendingCookies,
       )
     }
     const reason = classifyCallbackError(error, { isRecovery, queryErrorCode })
-    return redirectWithCookies(new URL(`/login?error=${reason}`, request.url), pendingCookies)
+    return redirectWithCookies(new URL(`/login?error=${reason}`, baseUrl), pendingCookies)
   }
 
   return redirectWithCookies(
-    new URL(`/login?error=${isRecovery ? 'recovery_expired' : 'confirmation'}`, request.url),
+    new URL(`/login?error=${isRecovery ? 'recovery_expired' : 'confirmation'}`, baseUrl),
     pendingCookies,
   )
 }
