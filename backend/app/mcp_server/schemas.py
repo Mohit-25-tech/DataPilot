@@ -18,3 +18,4 @@ class SafeQueryResult(QueryRows):
     status: Literal["completed"] = "completed"
     validation: ValidationResult
     execution_latency_ms: float = Field(ge=0)
+    db_acquire_ms: float | None = Field(default=None, ge=0)
