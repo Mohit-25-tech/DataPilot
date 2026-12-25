@@ -122,6 +122,11 @@ class AgentMetrics(BaseModel):
     provider_attempts: list[ProviderAttempt] = Field(default_factory=list)
     fallback_count: int = 0
     estimated_cost_usd: Decimal | None = None
+    cache_status: Literal["miss", "plan_hit", "coalesced"] = "miss"
+    cache_type: Literal["query_plan"] | None = None
+    skipped_llm_calls: int = Field(default=0, ge=0)
+    db_acquire_ms: float | None = Field(default=None, ge=0)
+    schema_cache_hit: bool | None = None
 
 
 class AgentResponse(BaseModel):
