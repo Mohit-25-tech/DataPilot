@@ -80,7 +80,7 @@ describe('Phase 13C.2 Overview, SQL viewer, high-cardinality chart, and Inspecto
       truncated: false,
     }
     render(<ResultChart kind="horizontal_bar" result={many} />)
-    expect(screen.getByText(/Showing first 20 of 45 returned categories/i)).toBeInTheDocument()
+    expect(screen.getByText(/Showing top 20 of 45 returned categories/i)).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Show all 45' }))
     expect(screen.getByText(/Showing all 45 returned categories/i)).toBeInTheDocument()
   })
