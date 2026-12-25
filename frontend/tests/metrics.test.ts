@@ -24,3 +24,22 @@ it('parses only bounded, approved counters into operational totals', () => {
   expect(value.guardrailRejections).toBe(2)
   expect(value.mcpAverageLatencyMs).toBe(250)
 })
+
+it('computes p95 latency from histogram buckets, parses agent outcomes, and keeps missing cost null', () => {
+  const text = [
+    'datapilot_api_requests_total{route="/api/v1/agent/ask",status="2xx"} 10',
+    'datapilot_api_duration_seconds_bucket{route="/api",le="0.5"} 5',
+    'datapilot_api_duration_seconds_bucket{route="/api",le="1.0"} 9',
+    'datapilot_api_duration_seconds_bucket{route="/api",le="5.0"} 10',
+    'datapilot_api_duration_seconds_bucket{route="/api",le="+Inf"} 10',
+    'datapilot_llm_failures_total{provider="groq",task="intent",reason="timeout"} 2',
+    'datapilot_agent_results_total{status="completed"} 7',
+    'datapilot_agent_results_total{status="unsupported"} 2',
+    'datapilot_agent_results_total{status="rejected"} 1',
+  ].join('\n')
+  const value = parseMetrics(text)
+  expect(value.estimatedCostUsd).toBeNull()
+  expect(value.p95LatencyMs).toBeCloseTo(3000, 1)
+  expect(value.llmFailures).toBe(2)
+  expect(value.agentOutcomes).toEqual({ completed: 7, unsupported: 2, rejected: 1 })
+})
