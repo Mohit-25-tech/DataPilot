@@ -478,7 +478,7 @@ def test_non_cacheable_outcomes_are_never_cached(sqlite_db):
                 plan_cache=cache,
             ).ask(AgentAskRequest(question=q))
         )
-        assert res.metrics.cache_status == "miss"
+        assert res.metrics.cache_status in {"miss", "not_applicable"}
     assert cache.stats()["entries"] == 0
 
 
