@@ -1,8 +1,9 @@
 'use client'
 
+import Link from 'next/link'
 import { useMemo, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { BarChart3, Bookmark, Edit3, Loader2, Play, Plus, Search, Trash2 } from 'lucide-react'
+import { BarChart3, Bookmark, Edit3, Loader2, Play, Plus, Search, Sparkles, Trash2 } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { ResultChart, ResultsTable } from '@/components/query-results'
 import { ConfirmDialog } from '@/components/shared/confirm-dialog'
@@ -262,9 +263,29 @@ export function SavedQueries() {
           {filtered.map(item => {
             const exec = execResults[item.id]
             const isRunning = runMutation.isPending && runMutation.variables === item.id
+            const hasSql = Boolean(item.sql_text?.trim())
+            const hasExecError = Boolean(exec && exec.status !== 'completed')
+            const connectionMissing =
+              connections.isSuccess && item.connection_id !== 'demo' && !connectionNames.has(item.connection_id)
             const connLabel =
               connectionNames.get(item.connection_id) ||
-              (item.connection_id === 'demo' ? 'Chinook Demo' : 'PostgreSQL')
+              (item.connection_id === 'demo' ? 'Chinook Demo' : connectionMissing ? 'Unavailable connection' : 'PostgreSQL')
+            const runTitle = connectionMissing
+              ? 'The database connection for this saved query is no longer available.'
+              : !hasSql
+                ? 'No SQL saved yet. Open in AI Workspace to generate SQL, or click Edit to add SQL.'
+                : undefined
+            const chartTitle = connectionMissing
+              ? 'The database connection for this saved query is no longer available.'
+              : !hasSql
+                ? 'Add validated SQL before saving a chart.'
+                : hasExecError
+                  ? 'Fix or successfully re-run this query before saving a chart.'
+                  : undefined
+            const defaultVizType: SavedChartType =
+              exec?.status === 'completed' && exec.result?.rows.length === 1 && exec.result.columns.length === 1
+                ? 'kpi'
+                : 'bar'
             return (
               <article key={item.id} className="space-y-3 rounded-lg border border-border bg-card p-4">
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -272,6 +293,7 @@ export function SavedQueries() {
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-sm font-semibold text-foreground">{item.title}</h2>
                       <Badge>{connLabel}</Badge>
+                      {!hasSql && <Badge>Question only</Badge>}
                       <span className="text-[11px] text-muted-foreground">
                         Updated {new Date(item.updated_at).toLocaleDateString()}
                       </span>
@@ -281,7 +303,20 @@ export function SavedQueries() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <Button size="sm" disabled={!item.sql_text || isRunning} onClick={() => runMutation.mutate(item.id)}>
+                    {!hasSql && (
+                      <Button size="sm" variant="outline" asChild>
+                        <Link href={`/app/workspace?q=${encodeURIComponent(item.question)}`}>
+                          <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                          Ask in Workspace
+                        </Link>
+                      </Button>
+                    )}
+                    <Button
+                      size="sm"
+                      disabled={!hasSql || isRunning || connectionMissing}
+                      title={runTitle}
+                      onClick={() => runMutation.mutate(item.id)}
+                    >
                       {isRunning ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
                       ) : (
@@ -292,11 +327,12 @@ export function SavedQueries() {
                     <Button
                       size="sm"
                       variant="outline"
-                      disabled={!item.sql_text}
+                      disabled={!hasSql || hasExecError || connectionMissing}
+                      title={chartTitle}
                       onClick={() => {
                         setVizTarget(item)
                         setVizTitle(item.title)
-                        setVizType('bar')
+                        setVizType(defaultVizType)
                       }}
                     >
                       <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
@@ -317,7 +353,19 @@ export function SavedQueries() {
                   </div>
                 </div>
 
-                {item.sql_text && <SqlCodeBlock sql={item.sql_text} label="Saved SQL" />}
+                {connectionMissing && (
+                  <p role="note" className="rounded-md border border-warning/35 bg-warning/10 px-3 py-2 text-xs text-warning">
+                    The referenced database connection is unavailable. Edit this query to select an active connection.
+                  </p>
+                )}
+
+                {!hasSql && !connectionMissing && (
+                  <p role="note" className="rounded-md border border-dashed border-border bg-surface-2/40 px-3 py-2 text-xs text-muted-foreground">
+                    Run and Save chart require validated SQL. Open this question in AI Workspace to generate SQL, or click Edit to attach SQL.
+                  </p>
+                )}
+
+                {hasSql && item.sql_text && <SqlCodeBlock sql={item.sql_text} label="Saved SQL" />}
 
                 {exec && (
                   <div className="overflow-hidden rounded-lg border border-border bg-background/50">
@@ -408,7 +456,7 @@ export function SavedQueries() {
               />
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="sq-sql">SQL (optional, re-validated on every run)</Label>
+              <Label htmlFor="sq-sql">SQL (required for Run &amp; Save chart)</Label>
               <Textarea
                 id="sq-sql"
                 rows={4}
@@ -417,6 +465,9 @@ export function SavedQueries() {
                 onChange={event => setSqlText(event.target.value)}
                 className="font-mono text-xs"
               />
+              <p className="text-[11px] text-muted-foreground">
+                Leave blank to save the question only; Run and Save chart stay disabled until validated SQL is attached.
+              </p>
             </div>
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setFormOpen(false)}>
