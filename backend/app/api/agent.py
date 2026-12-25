@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
 from app.agent_schemas import AgentAskRequest, AgentResponse
 from app.agent_service import AgentService
@@ -10,10 +11,28 @@ from app.app_database import ApplicationDatabaseUnavailable
 from app.auth import AuthUser, require_user
 from app.connection_crypto import DecryptionError, EncryptionConfigurationError
 from app.connection_security import ConnectionSecurityError
+from app.conversation_context import conversation_store
 from app.database import DatabaseConfigurationError
 from app.workspace_store import record_query_history
 
 router = APIRouter(prefix="/api/v1/agent", tags=["agent"])
+
+
+class ConversationResetRequest(BaseModel):
+    session_id: str | None = Field(default=None, max_length=64)
+    connection_id: str | None = Field(default=None, max_length=64)
+
+
+@router.post("/conversation/reset")
+def reset_conversation(
+    request: ConversationResetRequest, user: AuthUser = Depends(require_user)
+) -> dict[str, int]:
+    cleared = conversation_store.reset_session(
+        owner_id=user.id,
+        session_id=request.session_id,
+        connection_id=request.connection_id,
+    )
+    return {"cleared": cleared}
 
 
 def get_agent_service() -> AgentService:
