@@ -19,6 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.analytics_context import (
     AnalyticsContext,
     ConnectionNotFoundError,
+    demo_context,
     resolve_analytics_context,
 )
 from app.analytics_service import SchemaUnavailable, get_analytics_service, validate_sql
@@ -39,10 +40,10 @@ from app.query_execution import (
     ExecutionFailure,
     GuardrailRejected,
     QueryExecutionService,
+    get_last_db_acquire_ms,
 )
 from app.query_schemas import QueryGenerationRequest
 from app.schema_access import filter_schema
-from app.schema_service import SchemaService
 from app.security_schemas import (
     AnalyticsResponse,
     SqlValidationRequest,
@@ -72,19 +73,29 @@ class ToolFailure(Exception):
 _request_connection_var: ContextVar[tuple[str | None, str | None] | None] = ContextVar(
     "datapilot_request_connection", default=None
 )
+_request_context_var: ContextVar[AnalyticsContext | None] = ContextVar(
+    "datapilot_request_context", default=None
+)
 
 
 @contextmanager
-def connection_scope(connection_id: str | None, owner_id: str | None):
+def connection_scope(
+    connection_id: str | None,
+    owner_id: str | None,
+    context: AnalyticsContext | None = None,
+):
     token = _request_connection_var.set((connection_id, owner_id))
+    ctx_token = _request_context_var.set(context)
     try:
         yield
     finally:
+        _request_context_var.reset(ctx_token)
         _request_connection_var.reset(token)
 
 
 def _active_context() -> AnalyticsContext | None:
     scoped = _request_connection_var.get()
+    pinned = _request_context_var.get()
     if scoped is not None:
         connection_id, owner_raw = scoped
     else:
@@ -94,6 +105,15 @@ def _active_context() -> AnalyticsContext | None:
         return None
     if not owner_raw:
         raise ToolFailure("CONNECTION_NOT_AVAILABLE")
+    # Reuse the immutable, owner-verified AnalyticsContext for this in-process request
+    # instead of repeating app-DB lookup, decryption, and DNS validation per tool call.
+    if (
+        pinned is not None
+        and not pinned.is_demo
+        and pinned.connection_id == connection_id
+        and str(pinned.owner_id) == owner_raw
+    ):
+        return pinned
     try:
         owner_id = UUID(owner_raw)
     except ValueError as exc:
@@ -101,12 +121,16 @@ def _active_context() -> AnalyticsContext | None:
     return resolve_analytics_context(owner_id, connection_id)
 
 
+def _demo_schema_loader() -> SchemaResponse:
+    return demo_context(engine_factory=get_engine).load_schema()
+
+
 def _filtered_schema() -> SchemaResponse:
     context = _active_context()
     if context is not None:
         schema = context.load_schema()
         return filter_schema(schema, context.policy(schema))
-    schema = SchemaService(get_engine()).schema()
+    schema = _demo_schema_loader()
     return filter_schema(schema, policy_for_schema(schema))
 
 
@@ -314,17 +338,21 @@ async def execute_safe_query(sql: str) -> SafeQueryResult:
                 engine_factory=context.engine_factory,
             )
         else:
-            executor = QueryExecutionService(
-                settings.database_url, lambda: SchemaService(get_engine()).schema()
-            )
-        validation, rows, execution_ms = await asyncio.to_thread(
-            executor.execute, request.sql, request_id=request_id
+            executor = QueryExecutionService(settings.database_url, _demo_schema_loader)
+
+        def run_query():
+            result_tuple = executor.execute(request.sql, request_id=request_id)
+            return (*result_tuple, get_last_db_acquire_ms())
+
+        validation, rows, execution_ms, db_acquire_ms = await asyncio.to_thread(
+            run_query
         )
         return SafeQueryResult(
             **rows.model_dump(),
             request_id=request_id,
             validation=validation,
             execution_latency_ms=execution_ms,
+            db_acquire_ms=db_acquire_ms,
         )
 
     return await _invoke("execute_safe_query", operation)
