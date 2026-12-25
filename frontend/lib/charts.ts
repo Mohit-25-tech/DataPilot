@@ -27,9 +27,112 @@ function hasDuplicateLabels(rows: QueryRows['rows'], colIndex: number): boolean 
   return false
 }
 
+const RATE_INTENT = /\b(rate|ratio|pct|percent|percentage|proportion|share|margin)\b/i
+const AVG_INTENT = /\b(avg|average|mean|median)\b/i
+const CURRENCY_INTENT = /\b(revenue|sales|amount|spend|spending|cost|price|profit|value|usd|dollars?|eur|euros?|gbp|pounds?|inr|rupees?)\b/i
+const DURATION_INTENT = /\b(duration|length|time|longest|shortest|seconds?|minutes?|milliseconds?|ms)\b/i
+const COUNT_INTENT = /\b(how many|number of|count of|total count)\b/i
+const RATE_COL = /(^|_)(rate|ratio|pct|percent|percentage|proportion|share|margin)($|_)/i
+const PERCENT_COL = /(^|_)(pct|percent|percentage)($|_)|\(%|\b%\b/i
+const AVG_COL = /(^|_)(avg|average|mean|median)($|_)/i
+const COUNT_COL = /(^|_)(count|cnt|num|number)($|_)|^count\(/i
+const CURRENCY_COL = /(^|_|\()(usd|dollars?|eur|euros?|gbp|pounds?|inr|rupees?)($|_|\))/i
+const DURATION_COL = /(^|_)(milliseconds|duration_ms|length_ms|elapsed_ms|time_ms|ms|seconds|secs|duration_s|duration_sec|duration_seconds|elapsed_s|minutes|mins|duration_min|duration_minutes)$/i
+const BRACKET_SUFFIX = /\[[^\]]*\]/g
+const CAMEL_BOUNDARY = /(?<=[a-z0-9])(?=[A-Z])/g
+const TOKEN_SYNONYMS: Record<string, string> = {
+  pct: 'percent',
+  percentage: 'percent',
+  avg: 'average',
+  cnt: 'count',
+  num: 'count',
+  qty: 'quantity',
+  rev: 'revenue',
+  amt: 'amount',
+}
+const INTENT_STOPWORDS = new Set([
+  'what', 'is', 'are', 'the', 'a', 'an', 'by', 'in', 'for', 'of', 'to', 'from', 'with',
+  'each', 'per', 'and', 'or', 'show', 'me', 'list', 'get', 'find', 'give', 'tell', 'top',
+  'bottom', 'most', 'least', 'highest', 'lowest', 'largest', 'smallest', 'best', 'worst',
+  'total', 'sum', 'overall', 'all', 'refinements', 'based',
+])
+
+function tokenizeMetricText(text: string): Set<string> {
+  const normalized = text.replace(CAMEL_BOUNDARY, '_').toLowerCase()
+  const tokens = new Set<string>()
+  for (const raw of normalized.match(/[a-z0-9]+/g) ?? []) {
+    let tok = TOKEN_SYNONYMS[raw] ?? raw
+    if (tok.length <= 1 || INTENT_STOPWORDS.has(tok)) continue
+    if (tok.length > 4 && tok.endsWith('s') && !tok.endsWith('ss')) tok = tok.slice(0, -1)
+    tokens.add(tok)
+  }
+  return tokens
+}
+
+function choosePrimaryMeasureIndex(
+  result: QueryRows,
+  candidateIndices: number[],
+  question: string,
+): number {
+  if (candidateIndices.length === 1) return candidateIndices[0]
+  const baseText = question.replace(BRACKET_SUFFIX, ' ').trim()
+  const refText = (question.match(BRACKET_SUFFIX) ?? []).join(' ')
+  const baseTokens = tokenizeMetricText(baseText)
+  const refTokens = tokenizeMetricText(refText)
+  const wantsRate = RATE_INTENT.test(baseText)
+  const wantsAvg = AVG_INTENT.test(baseText)
+  const wantsCurrency = CURRENCY_INTENT.test(baseText)
+  const wantsDuration = DURATION_INTENT.test(baseText)
+  const wantsCount = COUNT_INTENT.test(baseText)
+
+  let bestIndex = candidateIndices[0]
+  let bestScore = -1
+  let bestHasUnit = -1
+  let bestAdditive = -1
+
+  for (const idx of candidateIndices) {
+    const col = result.columns[idx] ?? ''
+    const colNorm = col.replace(CAMEL_BOUNDARY, '_').replace(/[-\s]+/g, '_')
+    const colTokens = tokenizeMetricText(col)
+    const isPercent = PERCENT_COL.test(col)
+    const isRate = isPercent || RATE_COL.test(colNorm)
+    const isAvg = AVG_COL.test(colNorm)
+    const isCurrency = CURRENCY_COL.test(col)
+    const isDuration = DURATION_COL.test(col)
+    const isCount = COUNT_COL.test(colNorm)
+
+    let score = 0
+    if (wantsRate && isRate) score += 12
+    else if (wantsAvg && isAvg) score += 10
+    else if (wantsDuration && isDuration) score += 10
+    else if (wantsCurrency && isCurrency && !wantsRate) score += 8
+    else if (wantsCount && isCount && !wantsRate && !wantsAvg && !wantsDuration && !wantsCurrency) score += 6
+
+    for (const tok of colTokens) {
+      if (baseTokens.has(tok)) score += 2
+      if (refTokens.has(tok)) score += 0.5
+    }
+
+    const hasUnit = isPercent || isCurrency || isDuration ? 1 : 0
+    const additive = isNonAdditiveColumn(col) ? 0 : 1
+    if (
+      score > bestScore ||
+      (score === bestScore && hasUnit > bestHasUnit) ||
+      (score === bestScore && hasUnit === bestHasUnit && additive > bestAdditive)
+    ) {
+      bestIndex = idx
+      bestScore = score
+      bestHasUnit = hasUnit
+      bestAdditive = additive
+    }
+  }
+  return bestIndex
+}
+
 export function resolveChartAxes(
   result: QueryRows,
   recommendation?: ChartRecommendation | null,
+  question = '',
 ): { xIndex: number; yIndex: number; xName: string; yName: string } {
   const cols = result.columns
   const recX = recommendation?.x_key ? cols.indexOf(recommendation.x_key) : -1
@@ -38,6 +141,27 @@ export function resolveChartAxes(
     return { xIndex: recX, yIndex: recY, xName: cols[recX], yName: cols[recY] }
   }
   if (cols.length >= 2) {
+    const sample = result.rows.slice(0, 200)
+    const numericIndices: number[] = []
+    const labelIndices: number[] = []
+    cols.forEach((col, idx) => {
+      const nonNull = sample.map(row => row[idx]).filter(value => value != null)
+      const isNum = nonNull.length > 0 && nonNull.every(isNumber)
+      const isTemp = nonNull.length > 0 && nonNull.every(val => isTemporal(val, col))
+      if (isNum && !isIdentifierColumn(col) && !isYearColumn(col)) {
+        numericIndices.push(idx)
+      } else if (isTemp || (nonNull.length > 0 && nonNull.every(val => typeof val === 'string') && !isIdentifierColumn(col))) {
+        labelIndices.push(idx)
+      }
+    })
+    if (labelIndices.length > 0 && numericIndices.length > 0) {
+      const xIndex = recX >= 0 && labelIndices.includes(recX) ? recX : labelIndices[0]
+      const yIndex =
+        recY >= 0 && numericIndices.includes(recY) && recY !== xIndex
+          ? recY
+          : choosePrimaryMeasureIndex(result, numericIndices.filter(idx => idx !== xIndex), question)
+      return { xIndex, yIndex, xName: cols[xIndex], yName: cols[yIndex] }
+    }
     return { xIndex: 0, yIndex: 1, xName: cols[0], yName: cols[1] }
   }
   return { xIndex: 0, yIndex: 0, xName: cols[0] || 'Category', yName: cols[0] || 'Value' }
@@ -71,7 +195,7 @@ export function compatibleCharts(
 
   if (columns.length < 2) return ['table']
 
-  const { xIndex, yIndex, xName, yName } = resolveChartAxes(result, recommendation)
+  const { xIndex, yIndex, xName, yName } = resolveChartAxes(result, recommendation, question)
   const first = rows.map(row => row[xIndex]).filter(value => value != null)
   const second = rows.map(row => row[yIndex]).filter(value => value != null)
   if (!first.length || !second.length) return ['table']
