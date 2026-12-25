@@ -6,13 +6,14 @@ import logging
 import math
 import sqlite3
 from collections.abc import Callable
+from contextvars import ContextVar
 from datetime import date, datetime, time
 from decimal import Decimal
 from pathlib import Path
 from time import perf_counter
 from uuid import UUID
 
-from sqlalchemy import Engine, create_engine, text
+from sqlalchemy import Engine, create_engine
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import NullPool
 
@@ -26,6 +27,14 @@ logger = logging.getLogger(__name__)
 
 # IEEE-754 float64 / JS Number.MAX_SAFE_INTEGER exact integer boundary.
 _MAX_SAFE_FLOAT_INT = (1 << 53) - 1
+_last_db_acquire_ms: ContextVar[float | None] = ContextVar(
+    "datapilot_last_db_acquire_ms", default=None
+)
+
+
+def get_last_db_acquire_ms() -> float | None:
+    """Return the measured DB connection acquisition duration for this execution."""
+    return _last_db_acquire_ms.get()
 
 
 class GuardrailRejected(Exception):
@@ -138,25 +147,31 @@ def _execute_postgres(
     execution_span,
     started: float,
 ) -> tuple[list[str], list[list], bool]:
-    from app.observability import record_execution
+    from app.observability import record_db_acquire, record_execution
 
     statement_ms = max(100, int(policy.timeout_seconds * 1000))
     lock_ms = max(100, min(2000, statement_ms))
+    setup_statements = [
+        "SET TRANSACTION READ ONLY",
+        f"SET LOCAL statement_timeout = {statement_ms}",
+        f"SET LOCAL lock_timeout = {lock_ms}",
+    ]
+    if policy.allowed_schemas:
+        # Set search_path strictly to validated, non-system identifiers.
+        safe_path = ", ".join(f'"{name}"' for name in sorted(policy.allowed_schemas))
+        setup_statements.append(f"SET LOCAL search_path TO {safe_path}")
+    batched_setup = "; ".join(setup_statements)
     engine = engine_factory()
     try:
+        acquire_started = perf_counter()
         with engine.connect() as connection:
+            acquire_ms = round((perf_counter() - acquire_started) * 1000, 2)
+            _last_db_acquire_ms.set(acquire_ms)
+            record_db_acquire("postgresql", acquire_ms / 1000)
+            execution_span.set_attribute("db.acquire_ms", acquire_ms)
             try:
-                connection.execute(text("SET TRANSACTION READ ONLY"))
-                connection.execute(
-                    text(f"SET LOCAL statement_timeout = {statement_ms}")
-                )
-                connection.execute(text(f"SET LOCAL lock_timeout = {lock_ms}"))
-                if policy.allowed_schemas:
-                    # Set search_path strictly to validated, non-system identifiers.
-                    safe_path = ", ".join(
-                        f'"{name}"' for name in sorted(policy.allowed_schemas)
-                    )
-                    connection.execute(text(f"SET LOCAL search_path TO {safe_path}"))
+                # Single round trip enforces read-only mode, timeouts, and search_path.
+                connection.exec_driver_sql(batched_setup)
                 cursor = connection.exec_driver_sql(sql)
                 try:
                     return _collect_bounded_rows(cursor, policy)
@@ -281,7 +296,14 @@ class QueryExecutionService:
         execution_span = trace.get_tracer("datapilot").start_span("sql.execute")
         timed_out = False
         try:
+            acquire_started = perf_counter()
             with engine.connect() as connection:
+                acquire_ms = round((perf_counter() - acquire_started) * 1000, 2)
+                _last_db_acquire_ms.set(acquire_ms)
+                from app.observability import record_db_acquire
+
+                record_db_acquire("sqlite", acquire_ms / 1000)
+                execution_span.set_attribute("db.acquire_ms", acquire_ms)
                 raw = connection.connection.driver_connection
                 raw.execute("PRAGMA query_only=ON")
                 raw.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, policy.max_result_bytes)
