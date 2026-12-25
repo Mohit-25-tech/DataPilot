@@ -23,7 +23,7 @@ import { SqlCodeBlock } from '@/components/shared/sql-code-block'
 import { StatusBadge } from '@/components/shared/status-badge'
 import { Button } from '@/components/ui/button'
 import { CHART_GRID_STROKE, CHART_SERIES_VARS, CHART_TICK_STYLE } from '@/lib/chart-theme'
-import { compatibleCharts, resolveChartAxes, toCsv, type ChartKind } from '@/lib/charts'
+import { compatibleCharts, resolveChartAxes, selectChartSubset, toCsv, type ChartKind } from '@/lib/charts'
 import {
   chartKindLabel,
   formatCellValue,
@@ -154,9 +154,17 @@ export function ResultChart({
 
   const isCategoricalBar = kind === 'bar' || kind === 'horizontal_bar'
   const isHighCardinality = isCategoricalBar && allData.length > HIGH_CARDINALITY_THRESHOLD
+  // For limited categorical comparisons, rank a copy by descending value so leading
+  // categories (e.g. USA when SQL returns alphabetical rows) are never dropped.
+  // Underlying result rows, Table view, and CSV export remain untouched.
   const data = useMemo(
-    () => (isHighCardinality && !showAllCategories ? allData.slice(0, HIGH_CARDINALITY_THRESHOLD) : allData),
-    [allData, isHighCardinality, showAllCategories],
+    () =>
+      selectChartSubset(allData, {
+        isCategoricalBar,
+        limit: HIGH_CARDINALITY_THRESHOLD,
+        showAll: showAllCategories,
+      }),
+    [allData, isCategoricalBar, showAllCategories],
   )
 
   const yLabel = humanizeColumnLabel(yName)
@@ -165,6 +173,37 @@ export function ResultChart({
     typeof val === 'number' ? formatCellValue(val, yName) : String(val)
 
   if (kind === 'kpi') {
+    if (result.rows.length === 1 && result.columns.length >= 2) {
+      const kpiColumns = result.columns
+        .map((col, idx) => ({ col, val: result.rows[0]?.[idx] }))
+        .filter(item => !isIdentifierColumn(item.col) && !isYearColumn(item.col))
+        .slice(0, 4)
+      return (
+        <div
+          className={cn(
+            'grid gap-px bg-border',
+            kpiColumns.length === 2
+              ? 'sm:grid-cols-2'
+              : kpiColumns.length >= 3
+                ? 'sm:grid-cols-2 lg:grid-cols-3'
+                : 'grid-cols-1',
+          )}
+          role="region"
+          aria-label="Summary KPIs"
+        >
+          {kpiColumns.map(item => (
+            <div key={item.col} className="flex min-h-[140px] flex-col items-center justify-center bg-card px-6 py-7 text-center">
+              <div className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground" title={item.col}>
+                {humanizeColumnLabel(item.col)}
+              </div>
+              <div className="mt-2 font-mono text-3xl font-semibold tracking-tight text-foreground tabular-nums sm:text-4xl">
+                {item.val == null ? 'NULL' : formatCellValue(item.val, item.col)}
+              </div>
+            </div>
+          ))}
+        </div>
+      )
+    }
     const raw = result.rows[0]?.[0]
     const col = result.columns[0] || ''
     return (
@@ -188,14 +227,14 @@ export function ResultChart({
       <span>
         {showAllCategories
           ? `Showing all ${formatNumber(allData.length)} returned categories.`
-          : `Showing first ${HIGH_CARDINALITY_THRESHOLD} of ${formatNumber(allData.length)} returned categories for chart readability. Switch to Table or export CSV for all rows.`}
+          : `Showing top ${HIGH_CARDINALITY_THRESHOLD} of ${formatNumber(allData.length)} returned categories by value for chart readability. Switch to Table or export CSV for all rows.`}
       </span>
       <button
         type="button"
         onClick={() => setShowAllCategories(value => !value)}
         className="shrink-0 font-medium text-primary hover:underline"
       >
-        {showAllCategories ? `Show first ${HIGH_CARDINALITY_THRESHOLD}` : `Show all ${formatNumber(allData.length)}`}
+        {showAllCategories ? `Show top ${HIGH_CARDINALITY_THRESHOLD}` : `Show all ${formatNumber(allData.length)}`}
       </button>
     </div>
   ) : null

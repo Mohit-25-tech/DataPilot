@@ -25,7 +25,8 @@ export function isIdentifierColumn(columnName: string): boolean {
 }
 
 export function isNonAdditiveColumn(columnName: string): boolean {
-  return NON_ADDITIVE.test(columnName)
+  const normalized = columnName.replace(CAMEL_BOUNDARY, '_').replace(/[-\s]+/g, '_')
+  return NON_ADDITIVE.test(columnName) || NON_ADDITIVE.test(normalized)
 }
 
 export function isYearColumn(columnName: string): boolean {

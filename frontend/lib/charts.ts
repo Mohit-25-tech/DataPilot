@@ -56,6 +56,19 @@ export function compatibleCharts(
     return isNumber(val) ? ['kpi', 'table'] : ['table']
   }
 
+  // Single-row multi-metric aggregate (e.g. invoice count + total revenue) -> KPI cards, never scatter/line
+  if (rows.length === 1 && columns.length >= 2) {
+    const allNumericMeasures = columns.every(
+      (col, idx) =>
+        !isIdentifierColumn(col) &&
+        !isYearColumn(col) &&
+        (rows[0][idx] == null || isNumber(rows[0][idx])),
+    )
+    const hasAtLeastOneNumber = columns.some((_, idx) => isNumber(rows[0][idx]))
+    if (allNumericMeasures && hasAtLeastOneNumber) return ['kpi', 'table']
+    return ['table']
+  }
+
   if (columns.length < 2) return ['table']
 
   const { xIndex, yIndex, xName, yName } = resolveChartAxes(result, recommendation)
@@ -69,12 +82,12 @@ export function compatibleCharts(
   const duplicateX = hasDuplicateLabels(rows, xIndex)
 
   if (first.every(val => isTemporal(val, xName))) {
-    if (duplicateX) return ['table']
+    if (duplicateX || rows.length < 2) return ['table']
     return ['line', 'bar', 'table']
   }
 
   if (first.every(isNumber) && !isIdentifierColumn(xName) && !isYearColumn(xName)) {
-    return ['scatter', 'line', 'table']
+    return rows.length >= 2 ? ['scatter', 'line', 'table'] : ['table']
   }
 
   if (first.every(value => typeof value === 'string' || isNumber(value))) {
@@ -115,6 +128,15 @@ export function compatibleCharts(
   }
 
   return ['table']
+}
+
+export function selectChartSubset<T extends { value: number }>(
+  items: T[],
+  { isCategoricalBar, limit, showAll }: { isCategoricalBar: boolean; limit: number; showAll: boolean },
+): T[] {
+  if (!isCategoricalBar || showAll || items.length <= limit) return items
+  // Rank a shallow copy by descending value so leading categories stay visible.
+  return [...items].sort((a, b) => b.value - a.value).slice(0, limit)
 }
 
 function safeCell(value: unknown) {
