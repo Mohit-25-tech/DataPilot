@@ -31,4 +31,32 @@ describe('typed API client', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: 'Application database unavailable' }), { status: 503 })))
     await expect(api.account()).rejects.toMatchObject({ status: 503, message: 'Application database unavailable' } satisfies Partial<ApiError>)
   })
+
+  it('formats Pydantic 422 validation error arrays safely without leaking raw input', async () => {
+    const payload = {
+      detail: [
+        {
+          type: 'value_error',
+          loc: ['body', 'question'],
+          msg: 'Value error, Question contains an invalid control character',
+          input: 'SUPER_SECRET_USER_INPUT',
+        },
+      ],
+    }
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify(payload), { status: 422 })))
+    await expect(api.ask('bad')).rejects.toMatchObject({
+      status: 422,
+      code: 'VALIDATION_ERROR',
+      message: 'Question contains an invalid control character.',
+    } satisfies Partial<ApiError>)
+    await expect(api.ask('bad')).rejects.not.toThrow('SUPER_SECRET_USER_INPUT')
+  })
+
+  it('falls back to a clear message when a 422 body has no parseable detail', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: [] }), { status: 422 })))
+    await expect(api.ask('bad')).rejects.toMatchObject({
+      status: 422,
+      message: 'Please review your input and try again.',
+    } satisfies Partial<ApiError>)
+  })
 })

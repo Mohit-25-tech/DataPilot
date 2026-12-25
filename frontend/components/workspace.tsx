@@ -56,27 +56,32 @@ export { CHINOOK_SUGGESTIONS as suggestions }
 
 const CHART_TYPES: SavedChartType[] = ['bar', 'line', 'pie', 'scatter', 'kpi', 'table']
 
-function friendlyErrorCopy(error: ApiError | Error): { title: string; message: string } {
+function friendlyErrorCopy(error: ApiError | Error): { title: string; message: string; retryable: boolean } {
   if (error instanceof ApiError) {
     switch (error.code) {
       case 'LLM_INVALID_MODEL':
-        return { title: 'Model configuration error', message: 'The configured AI model is unavailable on the provider account. Contact an administrator.' }
+        return { title: 'Model configuration error', message: 'The configured AI model is unavailable on the provider account. Contact an administrator.', retryable: false }
       case 'LLM_MALFORMED_OUTPUT':
-        return { title: 'Unexpected model response', message: 'The AI provider returned an invalid structured response. Please retry your question.' }
+        return { title: 'Unexpected model response', message: 'The AI provider returned an invalid structured response. Please retry your question.', retryable: true }
       case 'LLM_RATE_LIMIT':
-        return { title: 'Rate limit reached', message: 'The provider temporarily throttled requests. Wait a moment and retry.' }
+        return { title: 'Rate limit reached', message: 'The provider temporarily throttled requests. Wait a moment and retry.', retryable: true }
+      case 'VALIDATION_ERROR':
+        return { title: 'Invalid request', message: error.message, retryable: false }
       case 'CLIENT_TIMEOUT':
-        return { title: 'Request timed out', message: error.message }
+        return { title: 'Request timed out', message: error.message, retryable: true }
       case 'CONNECTION_FAILED':
-        return { title: 'Backend unreachable', message: error.message }
+        return { title: 'Backend unreachable', message: error.message, retryable: true }
       default:
         if (error.status === 401 || error.status === 403) {
-          return { title: 'Authorization required', message: 'Your session may have expired. Sign in again to continue.' }
+          return { title: 'Authorization required', message: 'Your session may have expired. Sign in again to continue.', retryable: false }
         }
-        return { title: 'Request failed', message: error.message }
+        if (error.status === 400 || error.status === 413 || error.status === 422) {
+          return { title: 'Invalid request', message: error.message, retryable: false }
+        }
+        return { title: 'Request failed', message: error.message, retryable: true }
     }
   }
-  return { title: 'Request failed', message: 'The request could not be completed.' }
+  return { title: 'Request failed', message: 'The request could not be completed.', retryable: true }
 }
 
 function ExecutionDetailsContent({ latest, dialect }: { latest: AgentResponse | undefined; dialect?: string }) {
@@ -241,10 +246,11 @@ export function Workspace() {
   const { history, add } = useHistory()
   const { activeConnectionId } = useActiveConnection()
   const [question, setQuestion] = useState('')
-  const [error, setError] = useState<{ title: string; message: string } | null>(null)
+  const [error, setError] = useState<{ title: string; message: string; retryable: boolean } | null>(null)
   const [cancelledNote, setCancelledNote] = useState(false)
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
   const [lastQuestion, setLastQuestion] = useState('')
+  const [requestConnections, setRequestConnections] = useState<Record<string, string>>({})
   const [panelOpen, setPanelOpen] = useState(true)
   const [mobileDetailsOpen, setMobileDetailsOpen] = useState(false)
   const [saveNotice, setSaveNotice] = useState('')
@@ -279,21 +285,24 @@ export function Workspace() {
   }, [])
 
   const mutation = useMutation({
-    mutationFn: ({ text, signal }: { text: string; signal: AbortSignal }) =>
-      activeConnectionId === 'demo' ? api.ask(text, signal) : api.ask(text, signal, activeConnectionId),
-    onSuccess: response => {
+    mutationFn: ({ text, connectionId, signal }: { text: string; connectionId: string; signal: AbortSignal }) =>
+      connectionId === 'demo' ? api.ask(text, signal) : api.ask(text, signal, connectionId),
+    onSuccess: (response, variables) => {
+      setRequestConnections(prev => ({ ...prev, [response.request_id]: variables.connectionId }))
       add(response)
       setError(null)
       setCancelledNote(false)
       setSaveNotice('')
       void queryClient.invalidateQueries({ queryKey: ['workspace-history'] })
     },
-    onError: err => {
+    onError: (err, variables) => {
       if (err instanceof DOMException && err.name === 'AbortError') {
         setCancelledNote(true)
         return
       }
-      setError(friendlyErrorCopy(err as Error))
+      const copy = friendlyErrorCopy(err as Error)
+      if (!copy.retryable) setQuestion(variables.text)
+      setError(copy)
     },
     onSettled: () => {
       inFlightRef.current = false
@@ -317,7 +326,7 @@ export function Workspace() {
         title: item.question.slice(0, 80),
         question: item.question,
         sql_text: item.status === 'completed' ? item.sql : null,
-        connection_id: activeConnectionId,
+        connection_id: requestConnections[item.request_id] || activeConnectionId,
       }),
     onSuccess: () => {
       setSaveNotice('Saved to your Saved Queries library.')
@@ -326,7 +335,7 @@ export function Workspace() {
     },
     onError: err => {
       const msg = err instanceof ApiError ? err.message : 'Could not save query.'
-      setError({ title: 'Save failed', message: msg })
+      setError({ title: 'Save failed', message: msg, retryable: false })
       toast.error(msg)
     },
   })
@@ -337,7 +346,7 @@ export function Workspace() {
         title: chartTitle.trim() || item.question.slice(0, 80),
         question: item.question,
         sql_text: item.status === 'completed' ? item.sql : null,
-        connection_id: activeConnectionId,
+        connection_id: requestConnections[item.request_id] || activeConnectionId,
       })
       return api.createVisualization({
         saved_query_id: saved.id,
@@ -362,16 +371,17 @@ export function Workspace() {
   const latest = history[0]
 
   function send(text = question) {
-    const trimmed = text.trim()
-    if (!trimmed || mutation.isPending || inFlightRef.current) return
+    // Collapse multiline composer line breaks/tabs so Shift+Enter works with strict backend control-character validation.
+    const normalized = text.replace(/\s*\r?\n\s*/g, ' ').replace(/\t+/g, ' ').trim()
+    if (!normalized || mutation.isPending || inFlightRef.current) return
     inFlightRef.current = true
     const controller = new AbortController()
     abortRef.current = controller
-    setLastQuestion(trimmed)
+    setLastQuestion(normalized)
     setQuestion('')
     setError(null)
     setCancelledNote(false)
-    mutation.mutate({ text: trimmed, signal: controller.signal })
+    mutation.mutate({ text: normalized, connectionId: activeConnectionId, signal: controller.signal })
   }
 
   function submit(event: FormEvent) {
@@ -596,7 +606,7 @@ export function Workspace() {
               <ErrorBanner
                 title={error.title}
                 message={error.message}
-                onRetry={lastQuestion ? () => send(lastQuestion) : undefined}
+                onRetry={error.retryable && lastQuestion ? () => send(lastQuestion) : undefined}
               />
             )}
           </div>
@@ -605,7 +615,7 @@ export function Workspace() {
             <div className="space-y-2">
               {error && (
                 <p className="text-[11px] font-medium text-muted-foreground">
-                  Showing results from the previous completed query:
+                  Showing results from the previous completed query: “{latest.question}”
                 </p>
               )}
               <QueryResults
@@ -618,6 +628,11 @@ export function Workspace() {
 
           {latest && latest.status === 'completed' && (
             <div className="flex flex-wrap items-center gap-2">
+              {error && (
+                <span className="text-[11px] text-muted-foreground">
+                  Previous query actions:
+                </span>
+              )}
               <Button
                 size="sm"
                 variant="outline"

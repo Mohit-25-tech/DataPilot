@@ -27,6 +27,41 @@ export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string) { super(message) }
 }
 
+const SAFE_FIELD_LABELS: Record<string, string> = {
+  question: 'Question',
+  sql_text: 'SQL',
+  title: 'Title',
+  description: 'Description',
+  connection_id: 'Connection',
+  saved_query_id: 'Saved query',
+  visualization_id: 'Visualization',
+  chart_type: 'Chart type',
+  theme: 'Theme',
+  default_chart_type: 'Default chart type',
+}
+
+function formatValidationDetail(detail: unknown): string | null {
+  if (!Array.isArray(detail) || !detail.length) return null
+  const messages: string[] = []
+  for (const item of detail.slice(0, 3)) {
+    if (!item || typeof item !== 'object') continue
+    const entry = item as { loc?: unknown; msg?: unknown }
+    if (typeof entry.msg !== 'string' || !entry.msg.trim()) continue
+    const cleaned = entry.msg.replace(/^Value error,\s*/i, '').trim()
+    if (!cleaned || cleaned.length > 160) continue
+    const loc = Array.isArray(entry.loc) ? entry.loc : []
+    const lastField = [...loc].reverse().find(part => typeof part === 'string' && part !== 'body')
+    const label = typeof lastField === 'string' ? SAFE_FIELD_LABELS[lastField] : undefined
+    const formatted = label && !cleaned.toLowerCase().startsWith(label.toLowerCase())
+      ? `${label}: ${cleaned}.`
+      : cleaned.endsWith('.')
+        ? cleaned
+        : `${cleaned}.`
+    if (!messages.includes(formatted)) messages.push(formatted)
+  }
+  return messages.length ? messages.join(' ') : null
+}
+
 async function request<T>(path: string, options: RequestInit = {}, timeoutMs = 15000): Promise<T> {
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), timeoutMs)
@@ -39,14 +74,23 @@ async function request<T>(path: string, options: RequestInit = {}, timeoutMs = 1
     if (!response.ok) {
       if (path.endsWith('/agent/ask') && data?.agent && typeof data?.status === 'string') return data as T
       const detail = data?.detail
-      const code = typeof detail?.code === 'string' ? detail.code : undefined
+      const code = typeof detail?.code === 'string'
+        ? detail.code
+        : response.status === 422 && Array.isArray(detail)
+          ? 'VALIDATION_ERROR'
+          : undefined
+      const validationMessage = response.status === 422 ? formatValidationDetail(detail) : null
       const message = typeof detail?.message === 'string'
         ? detail.message
         : typeof detail === 'string'
           ? detail
-          : response.status === 503
-            ? 'Backend service is unavailable.'
-            : `Request failed (${response.status}).`
+          : validationMessage
+            ? validationMessage
+            : response.status === 422
+              ? 'Please review your input and try again.'
+              : response.status === 503
+                ? 'Backend service is unavailable.'
+                : `Request failed (${response.status}).`
       throw new ApiError(message, response.status, code)
     }
     return data as T
