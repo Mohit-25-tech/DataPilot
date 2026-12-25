@@ -156,7 +156,18 @@ export const api = {
   databaseHealth: (signal?: AbortSignal, connectionId?: string) => request<DatabaseHealth>(withConnection('/api/backend/api/v1/database/health', connectionId), { signal }, 8000),
   tables: (signal?: AbortSignal, connectionId?: string) => request<TablesResponse>(withConnection('/api/backend/api/v1/database/tables', connectionId), { signal }),
   schema: (signal?: AbortSignal, connectionId?: string) => request<SchemaResponse>(withConnection('/api/backend/api/v1/database/schema', connectionId), { signal }),
-  ask: (question: string, signal?: AbortSignal, connectionId?: string) => request<AgentResponse>('/api/backend/api/v1/agent/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(connectionId && connectionId !== 'demo' ? { question, connection_id: connectionId } : { question }), signal }, 100000),
+  ask: (question: string, signal?: AbortSignal, connectionId?: string, sessionId?: string) => {
+    const body: { question: string; connection_id?: string; session_id?: string } = { question }
+    if (connectionId && connectionId !== 'demo') body.connection_id = connectionId
+    if (sessionId) body.session_id = sessionId
+    return request<AgentResponse>('/api/backend/api/v1/agent/ask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal }, 100000)
+  },
+  resetConversation: (sessionId: string, connectionId?: string) =>
+    request<{ cleared: number }>('/api/backend/api/v1/agent/conversation/reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(connectionId && connectionId !== 'demo' ? { session_id: sessionId, connection_id: connectionId } : { session_id: sessionId }),
+    }),
   metrics: (signal?: AbortSignal) => request<MetricsSummary>('/api/dashboard/metrics', { signal }),
   evaluation: (signal?: AbortSignal) => request<EvaluationSummary>('/api/dashboard/evaluation', { signal }),
 }
