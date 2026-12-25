@@ -734,6 +734,8 @@ class AgentService:
         }
         self._latest_state = state
         self._router_attempt_cursor = 0
+        if isinstance(self.model, LLMRouter):
+            self.model.attempts.clear()
         request_token = request_id_var.set(state["request_id"])
 
         async def execute() -> AgentState:
