@@ -30,7 +30,7 @@ describe('AI workspace', () => {
     render(<Providers><Workspace /></Providers>)
     await userEvent.type(screen.getByLabelText('Ask an analytics question'), base.question)
     await userEvent.click(screen.getByRole('button', { name: 'Ask DataPilot' }))
-    expect(ask).toHaveBeenCalledWith(base.question, expect.any(AbortSignal))
+    expect(ask).toHaveBeenCalledWith(base.question, expect.any(AbortSignal), 'demo', expect.any(String))
     expect(await screen.findByText(base.answer)).toBeInTheDocument()
     expect(screen.getByText('Validated SQL')).toBeInTheDocument()
     expect(screen.getByText('Approved')).toBeInTheDocument()

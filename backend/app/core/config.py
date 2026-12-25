@@ -149,6 +149,19 @@ class Settings(BaseSettings):
     query_plan_cache_max_entries: int = Field(
         default=256, ge=16, le=4096, validation_alias="QUERY_PLAN_CACHE_MAX_ENTRIES"
     )
+    # Phase 13F.3: Bounded session-aware conversational context (metadata only).
+    conversation_context_ttl_seconds: float = Field(
+        default=1800.0,
+        gt=0,
+        le=86400,
+        validation_alias="CONVERSATION_CONTEXT_TTL_SECONDS",
+    )
+    conversation_context_max_sessions: int = Field(
+        default=256, ge=8, le=2048, validation_alias="CONVERSATION_CONTEXT_MAX_SESSIONS"
+    )
+    conversation_context_max_turns: int = Field(
+        default=5, ge=1, le=20, validation_alias="CONVERSATION_CONTEXT_MAX_TURNS"
+    )
     observability_enabled: bool = Field(
         default=True, validation_alias="OBSERVABILITY_ENABLED"
     )

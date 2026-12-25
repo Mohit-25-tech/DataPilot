@@ -265,6 +265,8 @@ describe('Phase 13D.1 Core Functional Stabilization', () => {
     await waitFor(() => expect(mocks.ask).toHaveBeenCalledWith(
       'How many customers are in each country?',
       expect.any(AbortSignal),
+      'demo',
+      expect.any(String),
     ))
     expect(await screen.findByText(COMPLETED_AGENT.answer)).toBeInTheDocument()
 

@@ -48,6 +48,8 @@ class ChartConfig(BaseModel):
 
     model_config = {"extra": "forbid"}
 
+    x_key: str | None = Field(default=None, max_length=128)
+    y_key: str | None = Field(default=None, max_length=128)
     x_label: str | None = Field(default=None, max_length=64)
     y_label: str | None = Field(default=None, max_length=64)
     show_legend: bool = True

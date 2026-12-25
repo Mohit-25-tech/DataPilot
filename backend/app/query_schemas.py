@@ -13,6 +13,9 @@ GenerationStatus = Literal["generated", "cannot_answer"]
 class QueryGenerationRequest(BaseModel):
     question: str = Field(min_length=1, max_length=settings.question_max_length)
     connection_id: str | None = Field(default=None, max_length=64)
+    session_id: str | None = Field(default=None, max_length=64)
+    reset_context: bool = False
+    prior_sql: str | None = Field(default=None, max_length=10000)
 
     @field_validator("question", mode="before")
     @classmethod
@@ -21,6 +24,23 @@ class QueryGenerationRequest(BaseModel):
             if any(ord(char) < 32 or ord(char) == 127 for char in value):
                 raise ValueError("Question contains an invalid control character")
             return value.strip()
+        return value
+
+    @field_validator("session_id", mode="before")
+    @classmethod
+    def clean_session_id(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                return None
+            if (
+                any(not (ch.isalnum() or ch in {"-", "_"}) for ch in stripped)
+                or len(stripped) > 64
+            ):
+                raise ValueError("Invalid session identifier")
+            return stripped
         return value
 
 

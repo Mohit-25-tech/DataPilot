@@ -124,15 +124,17 @@ export function ResultChart({
   kind,
   result,
   recommendation,
+  question,
 }: {
   kind: ChartKind
   result: QueryRows
   recommendation?: ChartRecommendation | null
+  question?: string
 }) {
   const [showAllCategories, setShowAllCategories] = useState(false)
   const { xIndex, yIndex, xName, yName } = useMemo(
-    () => resolveChartAxes(result, recommendation),
-    [result, recommendation],
+    () => resolveChartAxes(result, recommendation, question),
+    [result, recommendation, question],
   )
 
   const allData = useMemo(() => {
@@ -448,22 +450,28 @@ export function ResultChart({
 export function QueryResults({
   response,
   preferredChart,
+  forcedChart,
 }: {
   response: AgentResponse
   preferredChart?: 'auto' | ChartKind | null
+  forcedChart?: ChartKind | null
 }) {
   const result = response.result
   const recommendation = response.analysis?.recommended_chart
+  const resolvedQuestion = response.context?.resolved_question || response.question
   const choices = useMemo(
-    () => (result ? compatibleCharts(result, response.question, recommendation) : (['table'] as ChartKind[])),
-    [result, response.question, recommendation],
+    () => (result ? compatibleCharts(result, resolvedQuestion, recommendation) : (['table'] as ChartKind[])),
+    [result, resolvedQuestion, recommendation],
   )
   const defaultChoice = useMemo(() => {
+    if (forcedChart && choices.includes(forcedChart)) {
+      return forcedChart
+    }
     if (preferredChart && preferredChart !== 'auto' && choices.includes(preferredChart)) {
       return preferredChart
     }
     return choices[0]
-  }, [choices, preferredChart])
+  }, [choices, forcedChart, preferredChart])
 
   const [choice, setChoice] = useState<ChartKind | null>(null)
   const selected = choice && choices.includes(choice) ? choice : defaultChoice
@@ -532,7 +540,7 @@ export function QueryResults({
       ) : selected === 'table' ? (
         <ResultsTable result={result} />
       ) : (
-        <ResultChart kind={selected} result={result} recommendation={recommendation} />
+        <ResultChart kind={selected} result={result} recommendation={recommendation} question={resolvedQuestion} />
       )}
 
       {result.truncated && (

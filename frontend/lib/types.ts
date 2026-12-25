@@ -34,6 +34,15 @@ export interface AnalyticalSummary {
   warnings: string[]
   synthesis_latency_ms: number
 }
+export interface ConversationMetadata {
+  session_id?: string | null
+  turn_type: 'independent' | 'followup' | 'clarification_response' | 'presentation_only' | 'reset'
+  context_used: boolean
+  resolved_question?: string | null
+  pending_clarification: boolean
+  context_turn_count: number
+  requested_chart_type?: RecommendedChartType | null
+}
 export interface AgentResponse {
   request_id: string
   status: AgentStatus
@@ -44,6 +53,7 @@ export interface AgentResponse {
   validation: ValidationResult | null
   result: QueryRows | null
   analysis?: AnalyticalSummary | null
+  context?: ConversationMetadata | null
   agent: { retry_count: number; tool_call_count: number; trace: AgentTrace[] }
   metrics: {
     total_latency_ms: number
@@ -53,7 +63,7 @@ export interface AgentResponse {
     provider_attempts: ProviderAttempt[]
     fallback_count: number
     estimated_cost_usd: string | null
-    cache_status?: 'miss' | 'plan_hit' | 'coalesced'
+    cache_status?: 'miss' | 'plan_hit' | 'coalesced' | 'not_applicable'
     cache_type?: 'query_plan' | null
     skipped_llm_calls?: number
     db_acquire_ms?: number | null
@@ -114,6 +124,8 @@ export interface SavedQueryExecuteResponse {
   error_message: string | null
 }
 export interface ChartConfig {
+  x_key?: string | null
+  y_key?: string | null
   x_label?: string | null
   y_label?: string | null
   show_legend?: boolean

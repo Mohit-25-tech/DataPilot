@@ -98,6 +98,82 @@ _SHARE_QUESTION = re.compile(
     re.I,
 )
 _COUNT_QUESTION = re.compile(r"\b(how many|number of|count of|total count)\b", re.I)
+_RATE_INTENT = re.compile(
+    r"\b(rate|ratio|pct|percent|percentage|proportion|share|margin)\b", re.I
+)
+_AVG_INTENT = re.compile(r"\b(avg|average|mean|median)\b", re.I)
+_CURRENCY_INTENT = re.compile(
+    r"\b(revenue|sales|amount|spend|spending|cost|price|profit|value|"
+    r"usd|dollars?|eur|euros?|gbp|pounds?|inr|rupees?)\b",
+    re.I,
+)
+_DURATION_INTENT = re.compile(
+    r"\b(duration|length|time|longest|shortest|seconds?|minutes?|milliseconds?|ms)\b",
+    re.I,
+)
+_RATE_COL = re.compile(
+    r"(^|_)(rate|ratio|pct|percent|percentage|proportion|share|margin)($|_)", re.I
+)
+_AVG_COL = re.compile(r"(^|_)(avg|average|mean|median)($|_)", re.I)
+_COUNT_COL = re.compile(r"(^|_)(count|cnt|num|number)($|_)|^count\(", re.I)
+_QUANTITY_INTENT = re.compile(r"\b(quantity|qty|units?)\b", re.I)
+_QTY_COL_NAME = re.compile(r"(^|_)(quantity|qty|units?)($|_)", re.I)
+_LINE_KEY_COL = re.compile(r"(^|_)(item|line|detail|sku|product)(_|$)", re.I)
+_BRACKET_SUFFIX = re.compile(r"\[[^\]]*\]")
+_TOKEN_SYNONYMS = {
+    "pct": "percent",
+    "percentage": "percent",
+    "avg": "average",
+    "cnt": "count",
+    "num": "count",
+    "qty": "quantity",
+    "rev": "revenue",
+    "amt": "amount",
+}
+_INTENT_STOPWORDS = frozenset(
+    {
+        "what",
+        "is",
+        "are",
+        "the",
+        "a",
+        "an",
+        "by",
+        "in",
+        "for",
+        "of",
+        "to",
+        "from",
+        "with",
+        "each",
+        "per",
+        "and",
+        "or",
+        "show",
+        "me",
+        "list",
+        "get",
+        "find",
+        "give",
+        "tell",
+        "top",
+        "bottom",
+        "most",
+        "least",
+        "highest",
+        "lowest",
+        "largest",
+        "smallest",
+        "best",
+        "worst",
+        "total",
+        "sum",
+        "overall",
+        "all",
+        "refinements",
+        "based",
+    }
+)
 
 _IRREGULAR_PLURALS = {
     "person": "people",
@@ -125,6 +201,9 @@ class _SqlMetadata:
     has_distinct: bool = False
     has_group_by: bool = False
     non_additive_columns: frozenset[str] = field(default_factory=frozenset)
+    div_columns: frozenset[str] = field(default_factory=frozenset)
+    primary_order_col: str | None = None
+    event_level_qty_rate: bool = False
     col_source_tables: dict[str, str] = field(default_factory=dict)
 
 
@@ -339,6 +418,43 @@ def _expr_is_non_additive(expr: exp.Expression) -> bool:
     return False
 
 
+def _has_event_level_quantity_join(tree: exp.Expression) -> bool:
+    """Detect conditional quantity sums backed by a parent/event-level LEFT JOIN.
+
+    Schema-agnostic: inspects only SQL join predicates and conditional SUM(qty)
+    expressions, never hardcoded table names.
+    """
+    has_conditional_qty_sum = False
+    for s in tree.find_all(exp.Sum):
+        has_cond = bool(list(s.find_all(exp.Case, exp.If))) or isinstance(
+            s.parent, exp.Filter
+        )
+        if has_cond and any(
+            _QTY_COL_NAME.search(c.name) for c in s.find_all(exp.Column) if c.name
+        ):
+            has_conditional_qty_sum = True
+            break
+    if not has_conditional_qty_sum:
+        return False
+
+    has_event_left_join = False
+    for join in tree.find_all(exp.Join):
+        if (join.side or "").upper() != "LEFT":
+            continue
+        on_expr = join.args.get("on")
+        if on_expr is None:
+            continue
+        join_cols = [c.name.lower() for c in on_expr.find_all(exp.Column) if c.name]
+        if not join_cols:
+            continue
+        if any(_LINE_KEY_COL.search(col) for col in join_cols):
+            continue
+        if any(col == "id" or col.endswith("_id") for col in join_cols):
+            has_event_left_join = True
+            break
+    return has_event_left_join
+
+
 def _extract_sql_metadata(sql: str | None, dialect: str = "sqlite") -> _SqlMetadata:
     if not sql or not sql.strip():
         return _SqlMetadata()
@@ -379,7 +495,9 @@ def _extract_sql_metadata(sql: str | None, dialect: str = "sqlite") -> _SqlMetad
     tables = [t.name for t in table_nodes]
     primary_table = tables[0] if len(set(t.lower() for t in tables)) == 1 else None
     non_additive_cols: set[str] = set()
+    div_cols: set[str] = set()
     col_source_tables: dict[str, str] = {}
+    proj_names: list[str] = []
     for proj in tree.expressions:
         if isinstance(proj, exp.Alias):
             out_name = proj.alias.lower()
@@ -391,13 +509,29 @@ def _extract_sql_metadata(sql: str | None, dialect: str = "sqlite") -> _SqlMetad
                 if isinstance(proj, exp.Column)
                 else proj.sql(dialect=read_dialect).strip().lower()
             )
+        proj_names.append(out_name)
         if out_name and _expr_is_non_additive(inner_expr):
             non_additive_cols.add(out_name)
+        if out_name and any(isinstance(n, exp.Div) for n in inner_expr.walk()):
+            div_cols.add(out_name)
         if out_name and isinstance(inner_expr, exp.Column):
             if inner_expr.table and inner_expr.table.lower() in alias_to_table:
                 col_source_tables[out_name] = alias_to_table[inner_expr.table.lower()]
             elif primary_table:
                 col_source_tables[out_name] = primary_table
+    primary_order_col: str | None = None
+    if order_node is not None and order_node.expressions:
+        first_ord = order_node.expressions[0]
+        ord_expr = first_ord.this if isinstance(first_ord, exp.Ordered) else first_ord
+        if isinstance(ord_expr, exp.Column) and ord_expr.name:
+            primary_order_col = ord_expr.name.lower()
+        elif isinstance(ord_expr, exp.Literal) and ord_expr.is_int:
+            try:
+                pos = int(ord_expr.this)
+                if 1 <= pos <= len(proj_names) and proj_names[pos - 1]:
+                    primary_order_col = proj_names[pos - 1]
+            except ValueError:
+                primary_order_col = None
     outer_agg: str | None = None
     if len(tree.expressions) == 1:
         expr = tree.expressions[0]
@@ -424,6 +558,9 @@ def _extract_sql_metadata(sql: str | None, dialect: str = "sqlite") -> _SqlMetad
         has_distinct=has_distinct,
         has_group_by=has_group_by,
         non_additive_columns=frozenset(non_additive_cols),
+        div_columns=frozenset(div_cols),
+        primary_order_col=primary_order_col,
+        event_level_qty_rate=_has_event_level_quantity_join(tree),
         col_source_tables=col_source_tables,
     )
 
@@ -501,6 +638,94 @@ def _completeness_warnings(rows: QueryRows, meta: _SqlMetadata) -> list[str]:
             "not the full dataset."
         )
     return warnings
+
+
+def _tokenize_metric_text(text: str) -> set[str]:
+    normalized = _normalize_col_tokens(text).lower()
+    tokens: set[str] = set()
+    for raw in re.findall(r"[a-z0-9]+", normalized):
+        tok = _TOKEN_SYNONYMS.get(raw, raw)
+        if len(tok) <= 1 or tok in _INTENT_STOPWORDS:
+            continue
+        if len(tok) > 4 and tok.endswith("s") and not tok.endswith("ss"):
+            tok = tok[:-1]
+        tokens.add(tok)
+    return tokens
+
+
+def _choose_primary_measure(
+    question: str,
+    measure_cols: list[_ColumnMeta],
+    meta: _SqlMetadata,
+) -> _ColumnMeta:
+    """Pick the primary measure using resolved question intent and column metadata.
+
+    Never relies on schema-specific table names or fixed column positions.
+    Bracketed refinement suffixes only act as a weak tie-breaker so modifiers
+    like "[Refinements: Quantity-based.]" never override the primary metric
+    requested in the base question (e.g. a rate or percentage).
+    """
+    if len(measure_cols) == 1:
+        return measure_cols[0]
+
+    base_text = _BRACKET_SUFFIX.sub(" ", question).strip()
+    refinement_text = " ".join(_BRACKET_SUFFIX.findall(question))
+    base_tokens = _tokenize_metric_text(base_text)
+    ref_tokens = _tokenize_metric_text(refinement_text)
+
+    wants_rate = bool(_RATE_INTENT.search(base_text))
+    wants_avg = bool(_AVG_INTENT.search(base_text))
+    wants_currency = bool(_CURRENCY_INTENT.search(base_text))
+    wants_duration = bool(_DURATION_INTENT.search(base_text))
+    wants_count = bool(_COUNT_QUESTION.search(base_text))
+
+    def _score(col: _ColumnMeta) -> tuple[float, int, int, int]:
+        col_norm = _normalize_col_tokens(col.name)
+        col_tokens = _tokenize_metric_text(col.name)
+        col_low = col.name.lower()
+        is_rate_col = (
+            col.unit_kind == "percent"
+            or bool(_RATE_COL.search(col_norm))
+            or col_low in meta.div_columns
+        )
+        is_avg_col = bool(_AVG_COL.search(col_norm))
+        is_currency_col = bool(col.unit_kind and col.unit_kind.startswith("currency:"))
+        is_duration_col = col.unit_kind in {"ms", "sec", "min"}
+        is_count_col = bool(_COUNT_COL.search(col_norm))
+
+        score = 0.0
+        if wants_rate and is_rate_col:
+            score += 12.0
+        elif wants_avg and is_avg_col:
+            score += 10.0
+        elif wants_duration and is_duration_col:
+            score += 10.0
+        elif wants_currency and is_currency_col and not wants_rate:
+            score += 8.0
+        elif (
+            wants_count
+            and is_count_col
+            and not (wants_rate or wants_avg or wants_duration or wants_currency)
+        ):
+            score += 6.0
+
+        score += 2.0 * len(base_tokens & col_tokens)
+        if meta.primary_order_col and col_low == meta.primary_order_col:
+            score += 1.5
+        score += 0.5 * len(ref_tokens & col_tokens)
+
+        has_unit = 1 if col.unit_kind else 0
+        additive_tie = 1 if col.is_additive else 0
+        return (score, has_unit, additive_tie, -col.index)
+
+    best = max(measure_cols, key=_score)
+    if _score(best)[0] <= 0.0:
+        # Neutral/ambiguous question: preserve legacy preference order.
+        return next(
+            (c for c in measure_cols if c.unit_kind or c.is_additive),
+            measure_cols[0],
+        )
+    return best
 
 
 def _singular_entity(raw: str) -> str:
@@ -1026,7 +1251,12 @@ def _analyze_categorical(
         gap_fmt = _format_value(gap, measure_col.unit_kind)
         if second_val > 0:
             ratio_pct = (gap / second_val) * 100
-            if measure_noun:
+            if measure_col.unit_kind == "percent":
+                gap_note = (
+                    f"{top_label} is {gap:.2f} percentage points higher than "
+                    f"{second_label} ({second_fmt})."
+                )
+            elif measure_noun:
                 noun_word = _pluralize(measure_noun, gap)
                 gap_note = (
                     f"{top_label} has {gap_fmt} more {noun_word} than "
@@ -1042,6 +1272,11 @@ def _analyze_categorical(
                     f"{top_label} is {gap_fmt} higher than {second_label} "
                     f"({second_fmt}, {ratio_pct:.1f}% higher)."
                 )
+        elif measure_col.unit_kind == "percent":
+            gap_note = (
+                f"{top_label} is {gap:.2f} percentage points ahead of "
+                f"{second_label} ({second_fmt})."
+            )
         else:
             gap_note = (
                 f"{top_label} is {gap_fmt} ahead of {second_label} ({second_fmt})."
@@ -1056,7 +1291,11 @@ def _analyze_categorical(
 
     if not measure_col.is_additive and len(ranked_desc) >= 2:
         spread = top_val - low_val
-        spread_fmt = _format_value(spread, measure_col.unit_kind)
+        spread_fmt = (
+            f"{spread:.2f} percentage points"
+            if measure_col.unit_kind == "percent"
+            else _format_value(spread, measure_col.unit_kind)
+        )
         if len(low_ties) > 1:
             low_preview = ", ".join(low_ties[:3])
             if len(low_ties) > 3:
@@ -1080,6 +1319,17 @@ def _analyze_categorical(
             f"{measure_col.label} is non-additive; totals, percentage shares, and "
             "unweighted overall averages were omitted."
         )
+        if (
+            meta.event_level_qty_rate
+            and _QUANTITY_INTENT.search(question)
+            and _RATE_INTENT.search(_BRACKET_SUFFIX.sub(" ", question))
+        ):
+            warnings.append(
+                "Quantity-based rate uses an event-level join (no line-item return "
+                "key in this query); full line quantities are attributed whenever "
+                "the parent record is matched, so partial returns are not separately "
+                "modeled."
+            )
     elif can_sum_safely:
         top_share = (top_val / total_returned) * 100
         scope_text = (
@@ -1379,18 +1629,15 @@ def analyze_query_result(
     text_cols = [c for c in profiles if c.is_text and not c.is_id]
 
     if temporal_cols and measure_cols:
+        chosen_measure = _choose_primary_measure(question, measure_cols, meta)
         return _finish(
             _analyze_time_series(
-                rows, sample_rows, temporal_cols[0], measure_cols[0], meta
+                rows, sample_rows, temporal_cols[0], chosen_measure, meta
             )
         )
 
     if text_cols and measure_cols:
-        # Prefer explicit unit/additive measure when multiple numeric columns exist
-        chosen_measure = next(
-            (c for c in measure_cols if c.unit_kind or c.is_additive),
-            measure_cols[0],
-        )
+        chosen_measure = _choose_primary_measure(question, measure_cols, meta)
         descriptors = [c for c in text_cols[1:] if c.index != chosen_measure.index]
         return _finish(
             _analyze_categorical(
