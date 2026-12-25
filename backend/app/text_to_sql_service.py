@@ -54,7 +54,11 @@ class TextToSqlService:
             visible_schema = filter_schema(schema, self.policy_factory(schema))
             context = build_schema_context(visible_schema)
             result = await self.provider.generate(
-                make_prompt(request.question, context)
+                make_prompt(
+                    request.question,
+                    context,
+                    prior_sql=request.prior_sql,
+                )
             )
             response = QueryGenerationResponse(
                 request_id=request_id,
