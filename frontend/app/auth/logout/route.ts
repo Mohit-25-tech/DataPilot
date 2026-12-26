@@ -13,10 +13,23 @@ export async function POST(request: Request) {
   const pendingCookies: PendingCookie[] = []
   const client = await createClient(pendingCookies)
   if (client) {
-    const { error } = await client.auth.signOut()
-    if (error) {
-      // Ensure local session cookies are still cleared when remote revocation fails.
-      await client.auth.signOut({ scope: 'local' })
+    try {
+      const { error } = await client.auth.signOut()
+      if (error) {
+        // Ensure local session cookies are still cleared when remote revocation fails.
+        const { error: localError } = await client.auth.signOut({ scope: 'local' })
+        if (localError) {
+          return NextResponse.json(
+            { detail: { message: 'Could not sign out right now. Please try again.' } },
+            { status: 500, headers: { 'Cache-Control': 'no-store' } },
+          )
+        }
+      }
+    } catch {
+      return NextResponse.json(
+        { detail: { message: 'Could not sign out right now. Please try again.' } },
+        { status: 500, headers: { 'Cache-Control': 'no-store' } },
+      )
     }
   }
   const response = NextResponse.redirect(new URL('/', publicOrigin), { status: 303 })

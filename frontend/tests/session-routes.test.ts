@@ -168,3 +168,29 @@ it('rejects cross-origin logout and falls back to local signOut when remote revo
   expect(fallback.headers.get('location')).toBe('https://datapilot-ai.duckdns.org/')
   expect(fallback.headers.get('set-cookie')).toContain('sb-test-auth=')
 })
+
+it('returns 500 instead of 303 when both global and local signOut fail or throw', async () => {
+  signOut
+    .mockResolvedValueOnce({ error: { message: 'global failed' } })
+    .mockResolvedValueOnce({ error: { message: 'local failed' } })
+  const bothFailed = await logout(new Request('http://0.0.0.0:3001/auth/logout', {
+    method: 'POST',
+    headers: {
+      origin: 'https://datapilot-ai.duckdns.org',
+      'x-forwarded-proto': 'https',
+      'x-forwarded-host': 'datapilot-ai.duckdns.org',
+    },
+  }))
+  expect(bothFailed.status).toBe(500)
+  expect(bothFailed.headers.get('location')).toBeNull()
+  expect(bothFailed.headers.get('cache-control')).toBe('no-store')
+
+  signOut.mockRejectedValueOnce(new Error('unexpected failure'))
+  const threw = await logout(new Request('http://localhost:3001/auth/logout', {
+    method: 'POST',
+    headers: { origin: 'http://localhost:3001' },
+  }))
+  expect(threw.status).toBe(500)
+  expect(threw.headers.get('location')).toBeNull()
+  expect(threw.headers.get('cache-control')).toBe('no-store')
+})
