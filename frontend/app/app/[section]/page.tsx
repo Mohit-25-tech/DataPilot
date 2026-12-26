@@ -9,6 +9,9 @@ import { Inspector } from '@/components/inspector'
 import { Observability } from '@/components/observability'
 import { Evaluation } from '@/components/evaluation'
 import { Settings } from '@/components/settings'
+import { getMonitoringUrls } from '@/lib/monitoring-config'
+
+export const dynamic = 'force-dynamic'
 
 const pages = {
   workspace: Workspace,
@@ -27,6 +30,10 @@ export function generateStaticParams() { return Object.keys(pages).map(section =
 
 export default async function SectionPage({ params }: { params: Promise<{ section: string }> }) {
   const { section } = await params
+  if (section === 'observability') {
+    const { grafanaUrl, langfuseUrl } = getMonitoringUrls()
+    return <Observability grafanaUrl={grafanaUrl} langfuseUrl={langfuseUrl} />
+  }
   const Component = pages[section as keyof typeof pages]
   if (!Component) notFound()
   return <Component />
