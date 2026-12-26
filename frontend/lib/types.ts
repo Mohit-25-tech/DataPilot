@@ -257,6 +257,8 @@ export interface MetricsSummary {
   fallbacks: number
   llmFailures?: number
   guardrailRejections: number
+  sqlGuardrailRejections?: number
+  intentPolicyRejections?: number
   mcpCalls: number
   mcpAverageLatencyMs: number | null
   sqlTimeouts: number

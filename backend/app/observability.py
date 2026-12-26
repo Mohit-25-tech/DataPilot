@@ -53,6 +53,11 @@ MCP_LATENCY = Histogram("datapilot_mcp_duration_seconds", "MCP tool duration", [
 SQL_REJECTIONS = Counter(
     "datapilot_sql_rejections_total", "SQL policy rejections", ["code"]
 )
+INTENT_REJECTIONS = Counter(
+    "datapilot_intent_rejections_total",
+    "Intent-stage read-only policy rejections",
+    ["code"],
+)
 SQL_EXECUTION = Histogram(
     "datapilot_sql_execution_seconds", "SQL execution duration", ["status"]
 )
@@ -151,16 +156,124 @@ def configure_logging() -> None:
     application_logger.propagate = False
 
 
+_SAFE_TRACE_METADATA_KEYS = frozenset(
+    {
+        "request_id",
+        "dialect",
+        "turn_type",
+        "cache_status",
+        "status",
+        "connection_scope",
+        "provider",
+        "task",
+        "fallback_count",
+        "error_category",
+        "is_fallback",
+    }
+)
+
+
+def _sanitize_trace_metadata(
+    metadata: dict[str, object] | None,
+) -> dict[str, str]:
+    if not metadata:
+        return {}
+    safe: dict[str, str] = {}
+    for key, value in metadata.items():
+        if key not in _SAFE_TRACE_METADATA_KEYS or value is None:
+            continue
+        if isinstance(value, bool):
+            safe[key] = "true" if value else "false"
+        elif isinstance(value, (int, float, str)):
+            safe[key] = str(value)[:128]
+    return safe
+
+
+def set_observation_attributes(
+    observation: object | None, attributes: dict[str, object]
+) -> None:
+    """Safely attach non-PII attributes to either OTel spans or Langfuse spans."""
+    if observation is None or not attributes:
+        return
+    safe = {
+        k: v
+        for k, v in attributes.items()
+        if v is not None and isinstance(v, (str, int, float, bool))
+    }
+    if not safe:
+        return
+    try:
+        if hasattr(observation, "set_attribute"):
+            for key, value in safe.items():
+                observation.set_attribute(key, value)
+        elif hasattr(observation, "update"):
+            observation.update(metadata=safe)
+    except Exception:
+        _logger.warning("telemetry_attribute_update_failed")
+
+
 @contextmanager
-def span(name: str, *, generation: bool = False, model: str | None = None):
+def trace_attributes(
+    *,
+    trace_name: str,
+    session_id: str | None = None,
+    metadata: dict[str, object] | None = None,
+    tags: list[str] | None = None,
+):
+    """Propagate safe request-level trace metadata to all nested observations."""
+    if not settings.observability_enabled:
+        yield
+        return
+    cm = nullcontext()
+    try:
+        configure()
+        if _langfuse is not None:
+            from langfuse import propagate_attributes
+
+            safe_meta = _sanitize_trace_metadata(metadata)
+            safe_tags = [str(tag)[:64] for tag in (tags or []) if tag][:8]
+            cm = propagate_attributes(
+                trace_name=trace_name[:128],
+                session_id=session_id[:64] if session_id else None,
+                metadata=safe_meta or None,
+                tags=safe_tags or None,
+            )
+    except Exception:
+        _logger.warning("telemetry_trace_attributes_failed")
+        cm = nullcontext()
+    entered = False
+    try:
+        cm.__enter__()
+        entered = True
+    except Exception:
+        _logger.warning("telemetry_trace_attributes_failed")
+    try:
+        yield
+    finally:
+        if entered:
+            try:
+                cm.__exit__(None, None, None)
+            except Exception:
+                _logger.warning("telemetry_trace_attributes_failed")
+
+
+@contextmanager
+def span(
+    name: str,
+    *,
+    generation: bool = False,
+    as_type: str | None = None,
+    model: str | None = None,
+):
     if not settings.observability_enabled:
         yield None
         return
+    obs_type = "generation" if generation else as_type
     try:
         configure()
-        if generation and _langfuse is not None:
+        if obs_type is not None and _langfuse is not None:
             context = _langfuse.start_as_current_observation(
-                name=name, as_type="generation", model=model
+                name=name, as_type=obs_type, model=model
             )
         else:
             context = trace.get_tracer("datapilot").start_as_current_span(
@@ -169,8 +282,28 @@ def span(name: str, *, generation: bool = False, model: str | None = None):
     except Exception:
         _logger.warning("telemetry_span_failed name=%s", name)
         context = nullcontext(None)
-    with context as observation:
+    observation = None
+    entered = False
+    try:
+        observation = context.__enter__()
+        entered = True
+    except Exception:
+        _logger.warning("telemetry_span_failed name=%s", name)
+    try:
         yield observation
+    except BaseException as exc:
+        if entered:
+            try:
+                context.__exit__(type(exc), exc, exc.__traceback__)
+            except Exception:
+                _logger.warning("telemetry_span_failed name=%s", name)
+        raise
+    else:
+        if entered:
+            try:
+                context.__exit__(None, None, None)
+            except Exception:
+                _logger.warning("telemetry_span_failed name=%s", name)
 
 
 def current_trace_id() -> str | None:
@@ -297,6 +430,12 @@ def record_sql_rejection(code: str) -> None:
             "UNSUPPORTED_SYNTAX",
         }
         SQL_REJECTIONS.labels(code if code in permitted else "other").inc()
+
+
+def record_intent_rejection(code: str) -> None:
+    if settings.observability_enabled:
+        permitted = {"WRITE_REQUEST_BLOCKED"}
+        INTENT_REJECTIONS.labels(code if code in permitted else "other").inc()
 
 
 def record_connection_test(outcome: str, duration: float) -> None:

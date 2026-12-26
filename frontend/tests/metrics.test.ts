@@ -22,7 +22,21 @@ it('parses only bounded, approved counters into operational totals', () => {
   expect(value.inputTokens).toBe(100)
   expect(value.outputTokens).toBeNull()
   expect(value.guardrailRejections).toBe(2)
+  expect(value.sqlGuardrailRejections).toBe(2)
+  expect(value.intentPolicyRejections).toBe(0)
   expect(value.mcpAverageLatencyMs).toBe(250)
+})
+
+it('sums disjoint SQL and intent-stage policy rejections without double counting', () => {
+  const text = [
+    'datapilot_sql_rejections_total{code="FORBIDDEN_OPERATION"} 2',
+    'datapilot_intent_rejections_total{code="WRITE_REQUEST_BLOCKED"} 1',
+    'datapilot_agent_results_total{status="rejected"} 3',
+  ].join('\n')
+  const value = parseMetrics(text)
+  expect(value.sqlGuardrailRejections).toBe(2)
+  expect(value.intentPolicyRejections).toBe(1)
+  expect(value.guardrailRejections).toBe(3)
 })
 
 it('computes p95 latency from histogram buckets, parses agent outcomes, and keeps missing cost null', () => {

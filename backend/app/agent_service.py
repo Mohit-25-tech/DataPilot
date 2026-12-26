@@ -52,9 +52,12 @@ from app.observability import (
     record_agent,
     record_cache_event,
     record_conversation_event,
+    record_intent_rejection,
     record_llm_calls_skipped,
     request_id_var,
+    set_observation_attributes,
     span,
+    trace_attributes,
 )
 from app.query_plan_cache import (
     InFlightCoalescer,
@@ -458,6 +461,7 @@ class AgentService:
         turn_type = state.get("turn_type", "independent")
         if is_write:
             state["cache_status"] = "not_applicable"
+            record_intent_rejection("WRITE_REQUEST_BLOCKED")
             decision = IntentDecision(intent="unsupported_question")
         elif _UNRELATED.search(question):
             state["cache_status"] = "not_applicable"
@@ -1273,34 +1277,44 @@ class AgentService:
                 )
 
         try:
-            with span("agent.request") as observation:
-                if observation is not None:
-                    observation.set_attribute(
-                        "datapilot.request_id", state["request_id"]
-                    )
+            with (
+                trace_attributes(
+                    trace_name="datapilot.agent.request",
+                    session_id=effective_session,
+                    metadata={
+                        "request_id": state["request_id"],
+                        "dialect": self._dialect,
+                        "turn_type": resolution.turn_type,
+                        "connection_scope": (
+                            "demo" if fp_context.is_demo else "external"
+                        ),
+                    },
+                    tags=["datapilot", f"dialect:{self._dialect}"],
+                ),
+                span("agent.request", as_type="agent") as observation,
+            ):
+                set_observation_attributes(
+                    observation,
+                    {"datapilot.request_id": state["request_id"]},
+                )
                 state = await asyncio.wait_for(
                     execute(), timeout=settings.agent_timeout_seconds
                 )
-                if observation is not None:
-                    observation.set_attribute(
-                        "datapilot.cache.status", state.get("cache_status", "miss")
-                    )
-                    if state.get("cache_type"):
-                        observation.set_attribute(
-                            "datapilot.cache.type", state["cache_type"]
-                        )
-                    observation.set_attribute(
-                        "datapilot.cache.skipped_llm_calls",
-                        state.get("skipped_llm_calls", 0),
-                    )
-                    observation.set_attribute(
-                        "datapilot.cache.fallback_used",
-                        bool(state.get("cache_fallback_used")),
-                    )
-                    if state.get("db_acquire_ms") is not None:
-                        observation.set_attribute(
-                            "datapilot.db.acquire_ms", state["db_acquire_ms"]
-                        )
+                set_observation_attributes(
+                    observation,
+                    {
+                        "datapilot.cache.status": state.get("cache_status", "miss"),
+                        "datapilot.cache.type": state.get("cache_type"),
+                        "datapilot.cache.skipped_llm_calls": state.get(
+                            "skipped_llm_calls", 0
+                        ),
+                        "datapilot.cache.fallback_used": bool(
+                            state.get("cache_fallback_used")
+                        ),
+                        "datapilot.db.acquire_ms": state.get("db_acquire_ms"),
+                        "datapilot.status": state.get("status"),
+                    },
+                )
         except TimeoutError:
             state = self._latest_state or state
             state["status"] = "timeout"
