@@ -38,6 +38,13 @@ jobs:
             exit 1
           fi
 
+      - name: Checkout target revision for Caddyfile
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.image_tag }}
+          fetch-depth: 0
+          persist-credentials: false
+
       - name: Configure AWS credentials via OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -55,17 +62,35 @@ jobs:
           REGISTRY="${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
           BACKEND_IMAGE="${REGISTRY}/${BACKEND_REPO}:${IMAGE_TAG}"
           FRONTEND_IMAGE="${REGISTRY}/${FRONTEND_REPO}:${IMAGE_TAG}"
+          CADDYFILE_B64=$(base64 -w 0 infrastructure/aws/Caddyfile)
 
-          python3 - "$REGISTRY" "$BACKEND_IMAGE" "$FRONTEND_IMAGE" "$AWS_REGION" <<'PY' > /tmp/ssm-params.json
+          python3 - "$REGISTRY" "$BACKEND_IMAGE" "$FRONTEND_IMAGE" "$AWS_REGION" "$CADDYFILE_B64" <<'PY' > /tmp/ssm-params.json
           import json, sys
-          registry, backend_img, frontend_img, region = sys.argv[1:5]
+          registry, backend_img, frontend_img, region, caddy_b64 = sys.argv[1:6]
           commands = [
               "set -euo pipefail",
               f"aws ecr get-login-password --region {region} | docker login --username AWS --password-stdin {registry}",
               "cd /opt/datapilot",
-              "PREV_BACKEND=$(grep '^BACKEND_IMAGE=' env/deploy.env | cut -d= -f2- || true)",
-              "PREV_FRONTEND=$(grep '^FRONTEND_IMAGE=' env/deploy.env | cut -d= -f2- || true)",
+              "PREV_BACKEND=$(grep '^BACKEND_IMAGE=' env/deploy.env | cut -d= -f2- | tr -d '\\r' || true)",
+              "PREV_FRONTEND=$(grep '^FRONTEND_IMAGE=' env/deploy.env | cut -d= -f2- | tr -d '\\r' || true)",
+              "APP_DOMAIN=$(grep '^APP_DOMAIN=' env/deploy.env | cut -d= -f2- | tr -d '\\r' || true)",
+              "ACME_EMAIL=$(grep '^ACME_EMAIL=' env/deploy.env | cut -d= -f2- | tr -d '\\r' || true)",
               "echo \"Previous images: ${PREV_BACKEND} | ${PREV_FRONTEND}\"",
+              f"printf '%s' '{caddy_b64}' | base64 -d > Caddyfile.new",
+              "if ! docker run --rm -e APP_DOMAIN=\"$APP_DOMAIN\" -e ACME_EMAIL=\"$ACME_EMAIL\" -v /opt/datapilot/Caddyfile.new:/etc/caddy/Caddyfile:ro caddy:2.9-alpine caddy validate --config /etc/caddy/Caddyfile; then "
+              "rm -f Caddyfile.new; echo \"Caddyfile validation failed; live config and images untouched.\" >&2; exit 1; fi",
+              "cp -p env/deploy.env env/deploy.env.bak",
+              "if [ -f Caddyfile ]; then cp -p Caddyfile Caddyfile.bak; fi",
+              "rollback() { "
+              "echo \"Deployment failed; rolling back images and Caddyfile...\" >&2; "
+              "if [ -f env/deploy.env.bak ]; then cp -p env/deploy.env.bak env/deploy.env; fi; "
+              "if [ -f Caddyfile.bak ]; then cp -p Caddyfile.bak Caddyfile; fi; "
+              "docker compose --env-file env/deploy.env -f docker-compose.prod.yml up -d --remove-orphans || true; "
+              "docker compose --env-file env/deploy.env -f docker-compose.prod.yml up -d --force-recreate --no-deps caddy || true; "
+              "docker compose --env-file env/deploy.env -f docker-compose.prod.yml ps >&2 || true; "
+              "}",
+              "trap 'rc=$?; if [ $rc -ne 0 ]; then rollback; fi; rm -f Caddyfile.new; exit $rc' EXIT",
+              "mv Caddyfile.new Caddyfile",
               f"sed -i 's|^BACKEND_IMAGE=.*|BACKEND_IMAGE={backend_img}|' env/deploy.env",
               f"sed -i 's|^FRONTEND_IMAGE=.*|FRONTEND_IMAGE={frontend_img}|' env/deploy.env",
               "docker compose --env-file env/deploy.env -f docker-compose.prod.yml pull",
@@ -75,9 +100,18 @@ jobs:
               "f=$(docker inspect --format '{{.State.Health.Status}}' datapilot-frontend 2>/dev/null || echo starting); "
               "if [ \"$b\" = \"healthy\" ] && [ \"$f\" = \"healthy\" ]; then break; fi; "
               "if [ \"$i\" -eq 30 ]; then "
-              "echo \"Health check failed (backend=$b frontend=$f). Roll back using prior tag.\" >&2; "
-              "docker compose --env-file env/deploy.env -f docker-compose.prod.yml ps >&2; "
+              "echo \"Health check failed (backend=$b frontend=$f).\" >&2; "
               "exit 1; fi; sleep 3; done",
+              # Force-recreate Caddy so single-file bind mount picks up the new Caddyfile inode.
+              "docker compose --env-file env/deploy.env -f docker-compose.prod.yml up -d --force-recreate --no-deps caddy",
+              "for i in $(seq 1 10); do "
+              "c=$(docker inspect --format '{{.State.Running}}' datapilot-caddy 2>/dev/null || echo false); "
+              "if [ \"$c\" = \"true\" ] && docker exec datapilot-caddy caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1; then break; fi; "
+              "if [ \"$i\" -eq 10 ]; then "
+              "echo \"Caddy failed to start or validate active config.\" >&2; "
+              "exit 1; fi; sleep 2; done",
+              "trap - EXIT",
+              "rm -f Caddyfile.new",
               "docker compose --env-file env/deploy.env -f docker-compose.prod.yml ps",
               "docker image prune -f --filter 'until=168h'",
           ]

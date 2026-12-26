@@ -145,8 +145,64 @@ jobs:
 
           curl -fsS -o /dev/null -w "GET / HTTP %{http_code}\n" http://127.0.0.1:3001/
 
+      - name: Validate Caddyfile and access-log sanitization (caddy:2.9-alpine)
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -e APP_DOMAIN=ci.example.com \
+            -e ACME_EMAIL=ci@example.com \
+            -v "${PWD}/infrastructure/aws/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            caddy:2.9-alpine caddy validate --config /etc/caddy/Caddyfile
+
+          BACKEND_IMAGE=ci-backend FRONTEND_IMAGE=ci-frontend \
+            APP_DOMAIN=ci.example.com ACME_EMAIL=ci@example.com \
+            BACKEND_ENV_FILE="${PWD}/infrastructure/aws/.env.backend.prod.example" \
+            FRONTEND_ENV_FILE="${PWD}/infrastructure/aws/.env.frontend.prod.example" \
+            docker compose -f infrastructure/aws/docker-compose.prod.yml config -q
+
+          python3 - <<'PY'
+          from pathlib import Path
+          raw = Path("infrastructure/aws/Caddyfile").read_text(encoding="utf-8")
+          log_start = raw.index("\tlog {")
+          log_end = raw.rindex("}")
+          log_block = raw[log_start:log_end]
+          Path("/tmp/Caddyfile.logtest").write_text(
+              ":8088 {\n\trespond 200\n" + log_block + "}\n",
+              encoding="utf-8",
+          )
+          PY
+
+          docker run --rm \
+            -v /tmp/Caddyfile.logtest:/etc/caddy/Caddyfile:ro \
+            caddy:2.9-alpine caddy validate --config /etc/caddy/Caddyfile
+
+          docker run -d --name dp-ci-caddy-logtest \
+            -p 127.0.0.1:8088:8088 \
+            -v /tmp/Caddyfile.logtest:/etc/caddy/Caddyfile:ro \
+            caddy:2.9-alpine
+          sleep 2
+          curl -fsS \
+            -H "Authorization: Bearer SECRET_AUTH_TOKEN" \
+            -H "Cookie: session=SECRET_COOKIE_VALUE" \
+            -H "Proxy-Authorization: Basic SECRET_PROXY_AUTH" \
+            -H "X-Api-Key: SECRET_API_KEY" \
+            -H "Referer: https://ci.example.com/app/workspace?q=SECRET_REFERER_Q" \
+            "http://127.0.0.1:8088/app/workspace?q=SECRET_QUERY_TEXT&token=SECRET_URL_TOKEN" >/dev/null
+          sleep 1
+          LOGS=$(docker logs dp-ci-caddy-logtest 2>&1)
+          echo "$LOGS" | grep -q '"/app/workspace"'
+          echo "$LOGS" | grep -q '"status":200'
+          for secret in SECRET_AUTH_TOKEN SECRET_COOKIE_VALUE SECRET_PROXY_AUTH SECRET_API_KEY SECRET_REFERER_Q SECRET_QUERY_TEXT SECRET_URL_TOKEN; do
+            if echo "$LOGS" | grep -q "$secret"; then
+              echo "Sensitive value leaked in Caddy log: $secret" >&2
+              exit 1
+            fi
+          done
+          echo "Caddy access-log sanitization verified."
+
       - name: Cleanup smoke-test containers
         if: always()
         run: |
-          docker rm -f dp-ci-frontend dp-ci-backend 2>/dev/null || true
-          docker network rm datapilot-ci 2>/dev/null || true
+          docker rm -f dp-ci-caddy-logtest dp-ci-frontend dp-ci-backend >/dev/null 2>&1 || true
+          rm -f /tmp/Caddyfile.logtest || true
+          docker network rm datapilot-ci >/dev/null 2>&1 || true
