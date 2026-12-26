@@ -126,6 +126,10 @@ export function AuthForm({ mode }: { mode: Mode }) {
         failure && typeof failure === 'object' && 'code' in failure && typeof failure.code === 'string'
           ? failure.code.toLowerCase()
           : ''
+      const errName =
+        failure && typeof failure === 'object' && 'name' in failure && typeof failure.name === 'string'
+          ? failure.name.toLowerCase()
+          : ''
       setError(
         failure instanceof Error && failure.message === 'Authentication is not configured'
           ? failure.message
@@ -133,7 +137,7 @@ export function AuthForm({ mode }: { mode: Mode }) {
             ? 'Unable to sign in. Check your email and password, and confirm your email if you just signed up.'
             : mode === 'reset' && errCode === 'same_password'
               ? 'Choose a new password that is different from your current password.'
-              : mode === 'reset' && (errCode === 'session_expired' || errCode === 'auth_session_missing')
+              : mode === 'reset' && (errCode === 'session_expired' || errCode === 'auth_session_missing' || errName.includes('sessionmissing'))
                 ? 'Your reset session expired. Request a new link from Forgot password.'
                 : 'Unable to complete this request. Check your details and try again.',
       )

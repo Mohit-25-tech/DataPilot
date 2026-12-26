@@ -113,4 +113,58 @@ it('rejects malformed or wildcard forwarded host headers on logout', async () =>
     },
   }))
   expect(wildcardOnly.headers.get('location')).toBe('https://localhost:3001/')
+
+  const commaSpoof = await logout(new Request('http://0.0.0.0:3001/auth/logout', {
+    method: 'POST',
+    headers: {
+      'x-forwarded-proto': 'https',
+      'x-forwarded-host': 'evil.example, datapilot-ai.duckdns.org',
+      host: 'datapilot-ai.duckdns.org',
+    },
+  }))
+  expect(commaSpoof.headers.get('location')).toBe('https://datapilot-ai.duckdns.org/')
+
+  const mismatchSpoof = await logout(new Request('http://0.0.0.0:3001/auth/logout', {
+    method: 'POST',
+    headers: {
+      'x-forwarded-proto': 'https',
+      'x-forwarded-host': 'evil.example',
+      host: 'datapilot-ai.duckdns.org',
+    },
+  }))
+  expect(mismatchSpoof.headers.get('location')).toBe('https://datapilot-ai.duckdns.org/')
+})
+
+it('rejects cross-origin logout and falls back to local signOut when remote revocation fails', async () => {
+  const crossOrigin = await logout(new Request('http://0.0.0.0:3001/auth/logout', {
+    method: 'POST',
+    headers: {
+      origin: 'https://evil.example',
+      'x-forwarded-proto': 'https',
+      'x-forwarded-host': 'datapilot-ai.duckdns.org',
+    },
+  }))
+  expect(crossOrigin.status).toBe(403)
+  expect(signOut).not.toHaveBeenCalled()
+
+  signOut
+    .mockResolvedValueOnce({ error: { message: 'upstream unavailable' } })
+    .mockResolvedValueOnce({ error: null })
+  createClient.mockImplementationOnce(async (pendingCookies?: Array<{ name: string; value: string; options: Record<string, unknown> }>) => {
+    pendingCookies?.push({ name: 'sb-test-auth', value: '', options: { path: '/', maxAge: 0 } })
+    return { auth: { exchangeCodeForSession, verifyOtp, signOut } }
+  })
+  const fallback = await logout(new Request('http://0.0.0.0:3001/auth/logout', {
+    method: 'POST',
+    headers: {
+      origin: 'https://datapilot-ai.duckdns.org',
+      'x-forwarded-proto': 'https',
+      'x-forwarded-host': 'datapilot-ai.duckdns.org',
+    },
+  }))
+  expect(signOut).toHaveBeenNthCalledWith(1)
+  expect(signOut).toHaveBeenNthCalledWith(2, { scope: 'local' })
+  expect(fallback.status).toBe(303)
+  expect(fallback.headers.get('location')).toBe('https://datapilot-ai.duckdns.org/')
+  expect(fallback.headers.get('set-cookie')).toContain('sb-test-auth=')
 })

@@ -67,6 +67,10 @@ it('requests a reset link, shows recovery_expired on forgot page, and validates 
   fireEvent.click(screen.getByRole('button', { name: /Update password/ }))
   await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('different from your current password'))
 
+  updateUser.mockResolvedValueOnce({ error: { name: 'AuthSessionMissingError', message: 'Auth session missing!' } })
+  fireEvent.click(screen.getByRole('button', { name: /Update password/ }))
+  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('reset session expired'))
+
   updateUser.mockResolvedValueOnce({ error: null })
   fireEvent.click(screen.getByRole('button', { name: /Update password/ }))
   await waitFor(() => expect(updateUser).toHaveBeenCalledWith({ password: 'different123' }))
