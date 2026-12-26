@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowDown,
@@ -36,7 +36,7 @@ import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { toast } from '@/components/ui/sonner'
-import type { DashboardItemRefreshResult, DashboardRecord } from '@/lib/types'
+import type { DashboardItemRecord, DashboardItemRefreshResult, DashboardRecord } from '@/lib/types'
 import { cn, formatNumber } from '@/lib/utils'
 
 export function Dashboards() {
@@ -50,7 +50,15 @@ export function Dashboards() {
   const [vizId, setVizId] = useState('')
   const [deleteTarget, setDeleteTarget] = useState<DashboardRecord | null>(null)
   const [refreshData, setRefreshData] = useState<Record<string, DashboardItemRefreshResult>>({})
+  const [refreshingItems, setRefreshingItems] = useState<Record<string, boolean>>({})
   const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
+  const itemInFlightRef = useRef<Set<string>>(new Set())
+  const activeDashboardRef = useRef<string | null>(null)
+  const dashboardEpochRef = useRef(0)
+
+  useEffect(() => {
+    activeDashboardRef.current = selectedId
+  }, [selectedId])
 
   useEffect(() => {
     const id = new URLSearchParams(window.location.search).get('id')
@@ -60,6 +68,11 @@ export function Dashboards() {
   }, [])
 
   function selectDashboard(id: string | null) {
+    dashboardEpochRef.current += 1
+    activeDashboardRef.current = id
+    itemInFlightRef.current.clear()
+    setRefreshingItems({})
+    setRefreshData({})
     setSelectedId(id)
     const url = new URL(window.location.href)
     if (id) url.searchParams.set('id', id)
@@ -149,7 +162,20 @@ export function Dashboards() {
 
   const removeItemMutation = useMutation({
     mutationFn: (itemId: string) => api.removeDashboardItem(selectedId!, itemId),
-    onSuccess: async () => {
+    onSuccess: async (_d, itemId) => {
+      itemInFlightRef.current.delete(itemId)
+      setRefreshingItems(prev => {
+        if (!prev[itemId]) return prev
+        const next = { ...prev }
+        delete next[itemId]
+        return next
+      })
+      setRefreshData(prev => {
+        if (!(itemId in prev)) return prev
+        const next = { ...prev }
+        delete next[itemId]
+        return next
+      })
       toast.success('Widget removed')
       await queryClient.invalidateQueries({ queryKey: ['dashboard', selectedId] })
       await queryClient.invalidateQueries({ queryKey: ['dashboards'] })
@@ -173,9 +199,73 @@ export function Dashboards() {
     },
   })
 
+  async function executeWidget(item: DashboardItemRecord) {
+    const dashId = selectedId
+    const epoch = dashboardEpochRef.current
+    if (!dashId || refreshMutation.isPending || itemInFlightRef.current.has(item.id)) return
+    itemInFlightRef.current.add(item.id)
+    setRefreshingItems(prev => ({ ...prev, [item.id]: true }))
+    try {
+      if (!item.sql_text || !item.sql_text.trim()) {
+        const noSql: DashboardItemRefreshResult = {
+          item_id: item.id,
+          visualization_id: item.visualization_id,
+          status: 'failed',
+          result: null,
+          execution_latency_ms: null,
+          error_code: 'NO_SQL',
+          error_message: 'Visualization query has no SQL to run.',
+        }
+        if (activeDashboardRef.current === dashId && dashboardEpochRef.current === epoch) {
+          setRefreshData(prev => ({ ...prev, [item.id]: noSql }))
+        }
+        return
+      }
+      const res = await api.executeSavedQuery(item.saved_query_id)
+      if (activeDashboardRef.current !== dashId || dashboardEpochRef.current !== epoch) return
+      setRefreshData(prev => ({
+        ...prev,
+        [item.id]: {
+          item_id: item.id,
+          visualization_id: item.visualization_id,
+          status: res.status,
+          result: res.result,
+          execution_latency_ms: res.execution_latency_ms,
+          error_code: res.error_code,
+          error_message: res.error_message,
+        },
+      }))
+    } catch (err) {
+      if (activeDashboardRef.current !== dashId || dashboardEpochRef.current !== epoch) return
+      const message = err instanceof ApiError ? err.message : 'Query could not be executed safely.'
+      setRefreshData(prev => ({
+        ...prev,
+        [item.id]: {
+          item_id: item.id,
+          visualization_id: item.visualization_id,
+          status: 'failed',
+          result: null,
+          execution_latency_ms: null,
+          error_code: err instanceof ApiError ? err.code || 'EXECUTION_FAILED' : 'EXECUTION_FAILED',
+          error_message: message,
+        },
+      }))
+    } finally {
+      itemInFlightRef.current.delete(item.id)
+      if (activeDashboardRef.current === dashId && dashboardEpochRef.current === epoch) {
+        setRefreshingItems(prev => {
+          const next = { ...prev }
+          delete next[item.id]
+          return next
+        })
+      }
+    }
+  }
+
   const refreshMutation = useMutation({
     mutationFn: () => api.refreshDashboard(selectedId!),
     onSuccess: payload => {
+      if (activeDashboardRef.current !== payload.dashboard_id) return
       const mapped: Record<string, DashboardItemRefreshResult> = {}
       let failedCount = 0
       for (const item of payload.items) {
@@ -325,9 +415,11 @@ export function Dashboards() {
           <div className="grid gap-4 lg:grid-cols-2">
             {active.items.map((item, index) => {
               const live = refreshData[item.id]
+              const itemBusy = Boolean(refreshingItems[item.id]) || refreshMutation.isPending
               return (
                 <article
                   key={item.id}
+                  data-widget-id={item.id}
                   className={cn(
                     'flex flex-col overflow-hidden rounded-lg border border-border bg-card',
                     item.width === 'full' && 'lg:col-span-2',
@@ -342,7 +434,21 @@ export function Dashboards() {
                       </p>
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
-                      {live && <StatusBadge status={live.status} showIcon={false} />}
+                      {live && !itemBusy && <StatusBadge status={live.status} showIcon={false} />}
+                      <button
+                        type="button"
+                        className="icon-button !h-7 !w-7"
+                        aria-label={`Refresh ${item.visualization_title}`}
+                        title="Execute this chart"
+                        disabled={itemBusy}
+                        onClick={() => void executeWidget(item)}
+                      >
+                        {refreshingItems[item.id] ? (
+                          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                        )}
+                      </button>
                       <button
                         type="button"
                         className="icon-button !h-7 !w-7"
@@ -373,13 +479,17 @@ export function Dashboards() {
                   </div>
 
                   <div className="flex-1">
-                    {refreshMutation.isPending ? (
-                      <div className="p-5">
+                    {itemBusy ? (
+                      <div className="p-5" data-testid={`widget-loading-${item.id}`}>
                         <Skeleton className="h-44 w-full" />
                       </div>
                     ) : !live ? (
-                      <div className="flex min-h-[180px] items-center justify-center px-6 py-8 text-center text-xs text-muted-foreground">
-                        Click Refresh data to execute this widget through current SQL guardrails.
+                      <div className="flex min-h-[180px] flex-col items-center justify-center gap-3 px-6 py-8 text-center text-xs text-muted-foreground">
+                        <span>Click Refresh on this chart or Refresh data above to execute through current SQL guardrails.</span>
+                        <Button size="sm" variant="outline" onClick={() => void executeWidget(item)}>
+                          <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                          Execute chart
+                        </Button>
                       </div>
                     ) : live.status === 'completed' && live.result ? (
                       !live.result.rows.length ? (
@@ -409,8 +519,9 @@ export function Dashboards() {
                     ) : (
                       <div className="p-4">
                         <ErrorBanner
-                          title="Widget execution failed"
+                          title={live.status === 'connection_unavailable' ? 'Connection unavailable' : 'Widget execution failed'}
                           message={live.error_message || `Query ended with status: ${live.status}`}
+                          onRetry={() => void executeWidget(item)}
                         />
                       </div>
                     )}
