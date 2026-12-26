@@ -36,6 +36,17 @@
 
 	log {
 		output stdout
-		format json
+		format filter {
+			fields {
+				request>uri regexp "\?.*$" ""
+				request>headers>Authorization delete
+				request>headers>Cookie delete
+				request>headers>Proxy-Authorization delete
+				request>headers>X-Api-Key delete
+				request>headers>Referer delete
+				resp_headers>Set-Cookie delete
+			}
+			wrap json
+		}
 	}
 }

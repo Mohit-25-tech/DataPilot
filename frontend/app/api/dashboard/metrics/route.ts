@@ -76,6 +76,8 @@ export function parseMetrics(source: string) {
   const mcpLatencySum = sumMetrics(source, 'datapilot_mcp_duration_seconds_sum')
   const mcpLatencyCount = sumMetrics(source, 'datapilot_mcp_duration_seconds_count')
   const providerRequests = ['gemini', 'openai', 'groq'].map(provider => ({ provider, count: sumMetrics(source, 'datapilot_llm_requests_total', labels => labels.includes(`provider="${provider}"`)) || 0 }))
+  const sqlGuardrailRejections = sumMetrics(source, 'datapilot_sql_rejections_total') || 0
+  const intentPolicyRejections = sumMetrics(source, 'datapilot_intent_rejections_total') || 0
   return {
     apiRequests: requests,
     apiSuccessRate: requests ? successful / requests : null,
@@ -87,7 +89,9 @@ export function parseMetrics(source: string) {
     estimatedCostUsd: sumMetrics(source, 'datapilot_llm_estimated_cost_usd_total'),
     fallbacks: sumMetrics(source, 'datapilot_llm_fallbacks_total') || 0,
     llmFailures: sumMetrics(source, 'datapilot_llm_failures_total') || 0,
-    guardrailRejections: sumMetrics(source, 'datapilot_sql_rejections_total') || 0,
+    guardrailRejections: sqlGuardrailRejections + intentPolicyRejections,
+    sqlGuardrailRejections,
+    intentPolicyRejections,
     mcpCalls: sumMetrics(source, 'datapilot_mcp_calls_total') || 0,
     mcpAverageLatencyMs: mcpLatencySum != null && mcpLatencyCount ? mcpLatencySum / mcpLatencyCount * 1000 : null,
     sqlTimeouts: sumMetrics(source, 'datapilot_sql_timeouts_total') || 0,

@@ -13,7 +13,12 @@ from jsonschema import Draft202012Validator, ValidationError
 from mcp import Client, StdioServerParameters
 
 from app.core.config import settings
-from app.observability import inject_environment, record_mcp, span
+from app.observability import (
+    inject_environment,
+    record_mcp,
+    set_observation_attributes,
+    span,
+)
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 AGENT_TOOLS = frozenset(
@@ -132,9 +137,8 @@ class AgentMCPClient:
         started = perf_counter()
         status = "failed"
         try:
-            with span("mcp.tool") as observation:
-                if observation is not None:
-                    observation.set_attribute("mcp.tool.name", name)
+            with span("mcp.tool", as_type="tool") as observation:
+                set_observation_attributes(observation, {"mcp.tool.name": name})
                 try:
                     result = await self._client.call_tool(name, args)
                 except TimeoutError as exc:

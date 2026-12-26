@@ -145,7 +145,10 @@ export function Observability({
               {
                 label: 'Guardrail rejections',
                 value: formatCounter(data?.guardrailRejections),
-                detail: 'Blocked before execution',
+                detail:
+                  data?.guardrailRejections
+                    ? `${formatNumber(data.sqlGuardrailRejections ?? data.guardrailRejections)} SQL · ${formatNumber(data.intentPolicyRejections ?? 0)} intent blocked`
+                    : 'SQL & intent policy blocks',
                 icon: ShieldAlert,
                 tone: data?.guardrailRejections ? 'warning' : 'default',
               },

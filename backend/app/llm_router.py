@@ -251,6 +251,29 @@ class LLMRouter:
                     )
                 except Exception as failure:
                     error = failure
+                    if observation is not None:
+                        try:
+                            category_preview = _category(failure)
+                            if hasattr(observation, "update"):
+                                observation.update(
+                                    level="ERROR",
+                                    status_message=category_preview,
+                                    metadata={
+                                        "provider": provider,
+                                        "task": self.task,
+                                        "attempt": configured,
+                                        "is_fallback": bool(fallback_reason),
+                                        "error_category": category_preview,
+                                    },
+                                )
+                            elif hasattr(observation, "set_attribute"):
+                                observation.set_attribute("llm.provider", provider)
+                                observation.set_attribute("llm.task", self.task)
+                                observation.set_attribute(
+                                    "llm.error_category", category_preview
+                                )
+                        except Exception:
+                            pass
                 else:
                     price = self._price(provider, model, usage)
                     if observation is not None:
@@ -272,10 +295,20 @@ class LLMRouter:
                                     cost_details={"total": float(price)}
                                     if price is not None
                                     else None,
+                                    metadata={
+                                        "provider": provider,
+                                        "task": self.task,
+                                        "attempt": configured,
+                                        "is_fallback": bool(fallback_reason),
+                                    },
                                 )
                             else:
                                 observation.set_attribute("llm.provider", provider)
                                 observation.set_attribute("llm.task", self.task)
+                                observation.set_attribute("llm.attempt", configured)
+                                observation.set_attribute(
+                                    "llm.is_fallback", bool(fallback_reason)
+                                )
                         except Exception:
                             pass
             if error is not None:
