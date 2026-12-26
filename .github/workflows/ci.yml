@@ -156,6 +156,8 @@ jobs:
 
           BACKEND_IMAGE=ci-backend FRONTEND_IMAGE=ci-frontend \
             APP_DOMAIN=ci.example.com ACME_EMAIL=ci@example.com \
+            BACKEND_ENV_FILE="${PWD}/infrastructure/aws/.env.backend.prod.example" \
+            FRONTEND_ENV_FILE="${PWD}/infrastructure/aws/.env.frontend.prod.example" \
             docker compose -f infrastructure/aws/docker-compose.prod.yml config -q
 
           python3 - <<'PY'
