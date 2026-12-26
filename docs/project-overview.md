@@ -1,3 +1,24 @@
-# Project overview
+# Project Overview & Roadmap
 
-DataPilot is planned as a guardrailed agentic analytics platform. Phase 0 establishes local development, a health endpoint, and an independent frontend landing page. Product features, data services, and deployment infrastructure belong to later milestones.
+DataPilot is a guardrailed, AI-powered natural-language database analytics platform built with FastAPI, Next.js (TypeScript), LangGraph, MCP, SQLGlot AST validation, Groq/Gemini LLM routing, Supabase Auth/PostgreSQL, Chinook SQLite, dynamic user PostgreSQL connections, and Langfuse observability.
+
+**Live Production URL:** <https://datapilot-ai.duckdns.org>
+**Deployed Image Tag:** `d05b257cad1143656143288402287517b811f90e` (AWS `ap-south-1`, EC2 `t3.small`, ECR, Docker Compose, Caddy TLS 1.3).
+
+## Roadmap Status
+
+| Phase | Scope | Status |
+| --- | --- | --- |
+| Phase 0–2 | Foundation, SQLite schema inspection, Text-to-SQL | Complete |
+| Phase 3–4 | SQLGlot guardrails, read-only execution, MCP tools | Complete |
+| Phase 5–6 | LangGraph agent orchestration, multi-provider LLM routing | Complete |
+| Phase 7–8 | Observability (Prometheus/OTel/Langfuse), offline 105-case evaluation | Complete |
+| Phase 9 | Frontend analytics dashboard | Complete |
+| Phase 10 | Supabase Auth & PostgreSQL application database | Complete |
+| Phase 11 | Dynamic user-owned PostgreSQL analytics connections | Complete |
+| Phase 12 | Personal workspaces (history, saved queries, visualizations, dashboards) | Complete |
+| Phase 13–13F | E2E/security verification, UI/UX redesign, analytical synthesis, caching, conversational intelligence | Complete |
+| **Phase 14** | **AWS production deployment (EC2, ECR, Caddy HTTPS, GitHub Actions OIDC, smoke tests)** | **Complete (LIVE)** |
+| Phase 15 | Workspace UX follow-ups, clarification tuning, Caddy URL log hygiene, live eval, model pricing, optional Grafana | Planned |
+
+See [`docs/phase-14-production-closure.md`](phase-14-production-closure.md) for the verified production smoke-test summary and Phase 15 backlog, and [`docs/aws-deployment-guide.md`](aws-deployment-guide.md) for operational runbooks.

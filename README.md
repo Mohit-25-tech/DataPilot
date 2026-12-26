@@ -1,6 +1,9 @@
 # DataPilot
 
-DataPilot is a guardrailed agentic analytics platform. The repository contains SQLite schema discovery, SQL drafting, guarded analytics APIs, and a React landing page.
+DataPilot is a guardrailed agentic analytics platform allowing authenticated users to ask natural-language questions against SQLite and external PostgreSQL databases, generate and validate read-only SQL, inspect agent traces, and build persistent dashboards.
+
+**Production URL (Phase 14 — Live):** <https://datapilot-ai.duckdns.org>
+**Deployed image tag:** `d05b257cad1143656143288402287517b811f90e` (AWS `ap-south-1`, EC2 `t3.small`, Amazon Linux 2023, ECR, Docker Compose, Caddy TLS 1.3, GitHub Actions OIDC, Supabase, Groq/Gemini, Langfuse).
 
 ## Requirements
 
@@ -62,6 +65,20 @@ Phase 12 adds private persistent workspaces: query history, saved queries (re-va
 
 Phase 13 documents the end-to-end testing, SQL/application security audit, observability checks, dependency audit, and local performance baseline. See [Phase 13 verification report](docs/phase-13-verification.md).
 
+## Production Deployment (Phase 14 — Complete)
+
+DataPilot is live at **<https://datapilot-ai.duckdns.org>** on AWS Mumbai (`ap-south-1`):
+
+- **Stack:** Single EC2 `t3.small` (Amazon Linux 2023, `x86_64`), private ECR (`datapilot-backend`, `datapilot-frontend`, immutable SHA tags), Docker Compose, Caddy (automatic Let's Encrypt TLS 1.3), GitHub Actions OIDC + SSM deploy (no SSH port `22`), Supabase Auth/PostgreSQL, Groq/Gemini routing, and Langfuse tracing.
+- **Security:** Only ports `80`/`443` exposed via Caddy; `/metrics`, `/docs`, `/redoc`, and `/openapi.json` return `404` externally; non-root read-only containers; cross-origin CSRF protection.
+- **Evaluation Lab:** Serves the **mocked/offline** 105-case benchmark report (`measurement: "mocked"`, `mode: "offline"`) — distinct from live LLM production measurements.
+- **Runbooks & Closure:** See [Phase 14 production closure report](docs/phase-14-production-closure.md) (including Phase 15 known issues) and [AWS deployment guide](docs/aws-deployment-guide.md) for deploy, restart, rollback, and monitoring commands.
+
+**Known pending items (Phase 15):**
+- *Functional bugs:* logout redirect to `0.0.0.0:3001`, direct logout redirect to landing page (`/`), missing forgot-password flow, follow-up chart persistence, top-5 ascending reorder returning bottom 5, stale KPI visible during clarification, unnecessary clarification for explicit return-rate queries, and analytical question text in Caddy URL logs.
+- *UX improvements:* chronological ordering of new questions/indicators below previous results, enumeration-safe signup messaging for existing accounts, selecting/creating a dashboard directly from Save Chart, and per-chart dashboard refresh controls.
+- *Deferred/observability:* guardrail rejection counter semantics audit, Langfuse request-level trace grouping, live evaluation, model pricing, and optional Grafana.
+
 ```powershell
 cd frontend
 npm ci
@@ -77,9 +94,9 @@ Only `NEXT_PUBLIC_` variables are exposed to browser code. Keep `BACKEND_METRICS
 
 - `backend/`: FastAPI application, settings, and tests
 - `frontend/`: Next.js App Router, TypeScript, and Tailwind application
-- `docs/`: project overview
-- `infrastructure/`: future infrastructure documentation
-- `.github/workflows/`: reserved for future CI workflows
+- `docs/`: architecture guides, phase reports, AWS deployment runbook, and roadmap
+- `infrastructure/`: AWS production Compose, Caddyfile, IAM policies, CloudWatch config, and env templates
+- `.github/workflows/`: CI (with Docker smoke tests), ECR OIDC publish, and manual SSM EC2 deploy workflows
 
 See [the project overview](docs/project-overview.md) for the current scope.
 

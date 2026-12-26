@@ -1,6 +1,10 @@
-# DataPilot — AWS Production Deployment Guide (Phase 14A / 14B)
+# DataPilot — AWS Production Deployment Guide (Phase 14 — Complete)
 
-This guide covers deploying DataPilot cost-consciously on AWS **Mumbai (`ap-south-1`)** using a single EC2 `t3.small` instance, Amazon ECR, Docker Compose, Caddy (automatic HTTPS), GitHub Actions with AWS OIDC, CloudWatch monitoring, and existing Supabase services.
+> **Production status (LIVE):** Deployed at **<https://datapilot-ai.duckdns.org>** in **`ap-south-1` (Mumbai)**.
+> **Active deployed image tag:** `d05b257cad1143656143288402287517b811f90e` (PR #27 merged).
+> **Closure report & Phase 15 backlog:** [`docs/phase-14-production-closure.md`](phase-14-production-closure.md).
+
+This guide covers deploying and operating DataPilot cost-consciously on AWS **Mumbai (`ap-south-1`)** using a single EC2 `t3.small` instance, Amazon ECR, Docker Compose, Caddy (automatic HTTPS), GitHub Actions with AWS OIDC, CloudWatch monitoring, Langfuse, and existing Supabase services.
 
 > **Cost-conscious design:** No ECS, EKS, RDS, NAT Gateway, or paid load balancers. Only ports `80/tcp`, `443/tcp`, and `443/udp` are publicly exposed via Caddy; `backend` and `frontend` stay strictly private on the internal Docker bridge network.
 
@@ -9,23 +13,25 @@ This guide covers deploying DataPilot cost-consciously on AWS **Mumbai (`ap-sout
 ## 1. Architecture Summary
 
 ```text
-Internet (HTTPS :443 / HTTP :80)
+Internet (HTTPS :443 / HTTP :80 — https://datapilot-ai.duckdns.org)
           │
           ▼
-   ┌──────────────────────────────────────────────────────┐
-   │ AWS EC2 t3.small (Ubuntu 24.04, 20 GB gp3, ap-south-1)│
-   │  ┌───────────┐    private bridge network              │
-   │  │   Caddy   │───► frontend:3001 (Next.js standalone) │
-   │  │ (auto TLS)│            │  same-origin /api/backend │
-   │  └───────────┘            ▼                           │
-   │                     backend:8000 (FastAPI, 1 worker)  │
-   │                       ├──► Chinook SQLite (ro mount)  │
-   │                       ├──► Supabase Auth + Postgres   │
-   │                       ├──► External user Postgres     │
-   │                       ├──► Groq / Gemini APIs         │
-   │                       └──► Langfuse (optional)        │
-   └──────────────────────────────────────────────────────┘
+   ┌──────────────────────────────────────────────────────────┐
+   │ AWS EC2 t3.small (Amazon Linux 2023 x86_64, 20 GiB EBS)  │
+   │  ┌───────────┐    private bridge network                 │
+   │  │   Caddy   │───► frontend:3001 (Next.js standalone)    │
+   │  │ (TLS 1.3) │            │  same-origin /api/backend    │
+   │  └───────────┘            ▼                              │
+   │                     backend:8000 (FastAPI, 1 worker)     │
+   │                       ├──► Chinook SQLite (ro mount)     │
+   │                       ├──► Supabase Auth + Postgres      │
+   │                       ├──► External user Postgres        │
+   │                       ├──► Groq / Gemini APIs            │
+   │                       └──► Langfuse traces               │
+   └──────────────────────────────────────────────────────────┘
 ```
+
+> **OS note:** The live production EC2 instance runs **Amazon Linux 2023 (`x86_64`)** with IAM role `datapilot-ec2-role`. The helper script `infrastructure/aws/ec2-setup.sh` targets Ubuntu 24.04 (`apt-get`/`ufw`) and should **not** be run on Amazon Linux 2023. All Docker images, Compose, Caddyfile, IAM policies, and GitHub Actions workflows are OS-agnostic.
 
 ### Key Architectural Decisions
 - **Single Uvicorn worker (`--workers 1`):** Keeps in-process `ConversationStore`, `QueryPlanCache`, `SchemaCache`, and Prometheus metrics consistent without adding Redis/external cache costs.
@@ -153,13 +159,13 @@ In **GitHub → Settings → Secrets and variables → Actions**:
 
 ---
 
-## 5. Deployment & Rollback Commands
+## 5. Deployment, Restart, Rollback & Monitoring Procedures
 
-### Initial / Manual Deploy via GitHub Actions
-1. Push to `main` (with `AWS_ECR_ENABLED=true`) so `ecr-publish.yml` builds and pushes immutable `<GIT_SHA>` tags.
+### Deploy via GitHub Actions
+1. Push/merge to `main` (with `AWS_ECR_ENABLED=true`) so `ecr-publish.yml` builds and pushes immutable `<GIT_SHA>` tags to `datapilot-backend` and `datapilot-frontend`.
 2. Go to **Actions → Deploy EC2 (Manual) → Run workflow**, enter the `<GIT_SHA>`, approve the `production` environment gate.
 
-### Direct Deploy / Verify on EC2 (via SSM)
+### Direct Deploy / Verify on EC2 (via SSM Session Manager)
 ```bash
 cd /opt/datapilot
 aws ecr get-login-password --region ap-south-1 \
@@ -169,20 +175,63 @@ docker compose --env-file /opt/datapilot/env/deploy.env -f docker-compose.prod.y
 
 # Verify container health
 docker compose -f docker-compose.prod.yml ps
-curl -fsS https://app.yourdomain.com/api/health
+curl -fsS https://datapilot-ai.duckdns.org/api/health
 ```
 
+### Restart Services / Reload Runtime Environment Variables
+After editing `/opt/datapilot/env/backend.env` or `/opt/datapilot/env/frontend.env` (e.g. changing runtime `LANGFUSE_URL` / `GRAFANA_URL`):
+```bash
+cd /opt/datapilot
+docker compose --env-file /opt/datapilot/env/deploy.env -f docker-compose.prod.yml up -d --force-recreate frontend
+# Or restart backend:
+docker compose --env-file /opt/datapilot/env/deploy.env -f docker-compose.prod.yml up -d --force-recreate backend
+```
+*(No image rebuild required for runtime env changes or updating `/opt/datapilot/evaluation-reports/report.json`.)*
+
 ### Rollback
-Re-run **Actions → Deploy EC2 (Manual)** with the previous working `<GIT_SHA>` (retained in ECR by the lifecycle policy keeping the last 5 images).
+Re-run **Actions → Deploy EC2 (Manual)** with a previous retained `<GIT_SHA>` (last 5 images kept by ECR lifecycle policy). Alternatively, via SSM Session Manager:
+```bash
+cd /opt/datapilot
+# Replace <PREV_SHA> with the previous good image tag
+sed -i 's|^BACKEND_IMAGE=.*|BACKEND_IMAGE=<ACCOUNT_ID>.dkr.ecr.ap-south-1.amazonaws.com/datapilot-backend:<PREV_SHA>|' env/deploy.env
+sed -i 's|^FRONTEND_IMAGE=.*|FRONTEND_IMAGE=<ACCOUNT_ID>.dkr.ecr.ap-south-1.amazonaws.com/datapilot-frontend:<PREV_SHA>|' env/deploy.env
+docker compose --env-file env/deploy.env -f docker-compose.prod.yml pull
+docker compose --env-file env/deploy.env -f docker-compose.prod.yml up -d --remove-orphans
+```
+
+### Operational Monitoring & Health Checks
+```bash
+# Container status & live resource usage
+docker compose -f /opt/datapilot/docker-compose.prod.yml ps
+docker stats --no-stream --format 'table {{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}\t{{.MemPerc}}'
+
+# Recent logs (json-file rotation capped at 10m x 3 per container)
+docker logs --tail 50 datapilot-backend
+docker logs --tail 50 datapilot-frontend
+docker logs --tail 50 datapilot-caddy
+
+# Host disk, RAM, and swap
+df -h / && free -h && swapon --show
+```
+- **External health check:** `curl -fsS https://datapilot-ai.duckdns.org/api/health`
+- **Traces:** Langfuse (runtime link configured via `LANGFUSE_URL` in `/opt/datapilot/env/frontend.env`).
+- **Evaluation Lab:** Displays `/opt/datapilot/evaluation-reports/report.json` (currently the **mocked/offline** 105-case benchmark — distinct from live LLM measurements).
+- **Cost safeguards:** Monitor AWS Budgets (**\$25** / **\$75**) and Cost Anomaly Detection in `ap-south-1`.
 
 ---
 
 ## 6. Security Checklist
-- [ ] IMDSv2 enforced on EC2 (`HttpTokens: required`).
-- [ ] `CONNECTION_ALLOW_PRIVATE_NETWORKS=false` in `backend.env`.
-- [ ] `AGENT_ALLOW_EXTERNAL_RESULTS=false` in `backend.env`.
-- [ ] `METRICS_BEARER_TOKEN` and `BACKEND_METRICS_TOKEN` set to the same random 32+ char token.
-- [ ] `CONNECTION_ENCRYPTION_KEY` matches existing encrypted DB rows (keep a secure offline backup!).
-- [ ] Caddy blocks `/metrics`, `/docs`, `/redoc`, and `/openapi.json` externally.
-- [ ] Ports `22`, `8000`, `3001` closed in EC2 Security Group and UFW.
-- [ ] Billing budgets configured at \$25 and \$75.
+- [x] TLS 1.3 via Let's Encrypt; HTTP `308` redirect to HTTPS; HSTS + security headers enabled.
+- [x] Caddy blocks `/metrics`, `/docs`, `/docs/*`, `/redoc`, and `/openapi.json` externally (`404`).
+- [x] Ports `22`, `3001`, `8000`, and `9090` closed publicly.
+- [x] Cross-origin CSRF rejected (`403`) behind HTTPS proxy; auth callback preserves HTTPS origin.
+- [x] Evaluation Lab report mounted read-only; no secrets tracked in Git.
+- [ ] Periodic SSM spot-check: IMDSv2 enforced (`HttpTokens: required`), `CONNECTION_ALLOW_PRIVATE_NETWORKS=false`, `AGENT_ALLOW_EXTERNAL_RESULTS=false`, `chmod 600` on `/opt/datapilot/env/*.env`, and AWS Budgets active.
+
+---
+
+## 7. Known Pending Issues (Phase 15)
+See [`docs/phase-14-production-closure.md`](phase-14-production-closure.md#5-known-issues--deferred-items-phase-15-backlog) for the categorized Phase 15 backlog:
+- **Functional bugs:** logout `0.0.0.0:3001` redirect & landing destination, missing forgot-password flow, follow-up chart persistence, top-N ascending reorder bug, stale KPI during clarification, explicit return-rate clarification tuning, and Caddy URL log question sanitization.
+- **UX improvements:** chronological workspace ordering, enumeration-safe existing-account signup messaging, direct dashboard selection/creation in Save Chart, and individual dashboard chart refresh controls.
+- **Observability & deferred:** guardrail rejection counter semantics, Langfuse request-level trace grouping, live evaluation, model pricing, and optional Grafana.
