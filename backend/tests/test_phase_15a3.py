@@ -40,6 +40,16 @@ from app.sql_validator import SqlValidator
 USER_A = UUID("00000000-0000-0000-0000-0000000000aa")
 
 
+@pytest.fixture(autouse=True)
+def _isolated_sqlite_policy(monkeypatch):
+    """Keep Phase 15A.3 tests independent of local .env policy settings."""
+    monkeypatch.setattr(settings, "sql_allowed_tables", "Customer,Invoice")
+    monkeypatch.setattr(settings, "sql_denied_tables", None)
+    monkeypatch.setattr(settings, "sql_allowed_columns", None)
+    monkeypatch.setattr(settings, "sql_denied_columns", None)
+    monkeypatch.setattr(settings, "agent_allow_external_results", False)
+
+
 def _col(
     name: str, data_type: str, pk: bool = False, fk: str | None = None
 ) -> ColumnInfo:
