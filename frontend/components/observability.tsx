@@ -28,15 +28,21 @@ function formatCounter(value: number | null | undefined): string {
   return value == null ? 'Unavailable' : formatNumber(value)
 }
 
-export function Observability() {
+export function Observability({
+  grafanaUrl = null,
+  langfuseUrl = null,
+}: {
+  grafanaUrl?: string | null
+  langfuseUrl?: string | null
+} = {}) {
   const metrics = useQuery({
     queryKey: ['metrics'],
     queryFn: ({ signal }) => api.metrics(signal),
     refetchInterval: 30_000,
   })
   const data = metrics.data
-  const grafana = process.env.NEXT_PUBLIC_GRAFANA_URL
-  const langfuse = process.env.NEXT_PUBLIC_LANGFUSE_URL
+  const grafana = grafanaUrl
+  const langfuse = langfuseUrl
 
   return (
     <div className="space-y-5">

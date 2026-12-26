@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Providers, useHistory } from '@/components/providers'
 import { Inspector } from '@/components/inspector'
 import { Observability } from '@/components/observability'
+import { getMonitoringUrls, safeHttpUrl } from '@/lib/monitoring-config'
 import { Evaluation } from '@/components/evaluation'
 import { Settings } from '@/components/settings'
 import type { AgentResponse } from '@/lib/types'
@@ -277,5 +278,71 @@ describe('Phase 13B.6 operations and settings pages', () => {
     await user.click(chartTrigger)
     await user.click(await screen.findByRole('option', { name: /table/i }))
     expect(await screen.findByRole('status')).toHaveTextContent('Could not save preferences right now.')
+  })
+
+  it('resolves runtime monitoring URLs with validation and legacy NEXT_PUBLIC fallback', async () => {
+    // Missing -> null
+    expect(getMonitoringUrls({})).toEqual({ grafanaUrl: null, langfuseUrl: null })
+
+    // Primary non-prefixed keys take precedence
+    expect(
+      getMonitoringUrls({
+        LANGFUSE_URL: 'https://cloud.langfuse.com',
+        GRAFANA_URL: 'http://localhost:3000',
+        NEXT_PUBLIC_LANGFUSE_URL: 'https://legacy.example.com',
+      }),
+    ).toEqual({
+      langfuseUrl: 'https://cloud.langfuse.com/',
+      grafanaUrl: 'http://localhost:3000/',
+    })
+
+    // Backward compatibility with legacy NEXT_PUBLIC_* runtime vars
+    expect(
+      getMonitoringUrls({
+        NEXT_PUBLIC_LANGFUSE_URL: 'https://us.cloud.langfuse.com',
+        NEXT_PUBLIC_GRAFANA_URL: 'https://grafana.example.com',
+      }),
+    ).toEqual({
+      langfuseUrl: 'https://us.cloud.langfuse.com/',
+      grafanaUrl: 'https://grafana.example.com/',
+    })
+
+    // Non-HTTP(S) and malformed values rejected without falling back from explicit invalid primary
+    expect(safeHttpUrl('javascript:alert(1)')).toBeNull()
+    expect(safeHttpUrl('ftp://example.com')).toBeNull()
+    expect(safeHttpUrl('/relative/path')).toBeNull()
+    expect(safeHttpUrl('   ')).toBeNull()
+    expect(
+      getMonitoringUrls({
+        LANGFUSE_URL: 'javascript:alert(1)',
+        NEXT_PUBLIC_LANGFUSE_URL: 'https://cloud.langfuse.com',
+      }).langfuseUrl,
+    ).toBeNull()
+
+    // Observability renders Configured links when runtime props are passed
+    mocks.metrics.mockResolvedValueOnce({
+      apiRequests: 1,
+      apiSuccessRate: 1,
+      averageLatencyMs: 50,
+      providerRequests: [],
+      inputTokens: 10,
+      outputTokens: 5,
+      estimatedCostUsd: null,
+      fallbacks: 0,
+      guardrailRejections: 0,
+      mcpCalls: 1,
+      mcpAverageLatencyMs: 10,
+      sqlTimeouts: 0,
+      uptimeScope: 'Current process',
+    })
+    renderWithQuery(
+      <Observability
+        langfuseUrl="https://cloud.langfuse.com/"
+        grafanaUrl="https://grafana.example.com/"
+      />,
+    )
+    expect(await screen.findAllByText('Configured')).toHaveLength(2)
+    expect(screen.getByRole('link', { name: 'Open Langfuse traces' })).toHaveAttribute('href', 'https://cloud.langfuse.com/')
+    expect(screen.getByRole('link', { name: 'Open Grafana dashboards' })).toHaveAttribute('href', 'https://grafana.example.com/')
   })
 })

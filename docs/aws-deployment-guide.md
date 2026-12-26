@@ -128,7 +128,7 @@ Connect via **EC2 → Connect → Session Manager**, then:
 3. Populate `/opt/datapilot/env/` (all `chmod 600`):
    - `deploy.env` (from `.env.deploy.prod.example`)
    - `backend.env` (from `.env.backend.prod.example` — **MUST reuse existing `CONNECTION_ENCRYPTION_KEY`** so saved PostgreSQL connections remain decryptable!)
-   - `frontend.env` (from `.env.frontend.prod.example` — **`BACKEND_METRICS_TOKEN` MUST match `METRICS_BEARER_TOKEN`**)
+   - `frontend.env` (from `.env.frontend.prod.example` — **`BACKEND_METRICS_TOKEN` MUST match `METRICS_BEARER_TOKEN`**; set runtime `LANGFUSE_URL` / `GRAFANA_URL` here — no image rebuild needed to change them; legacy `NEXT_PUBLIC_LANGFUSE_URL` / `NEXT_PUBLIC_GRAFANA_URL` remain supported at runtime)
 4. Upload `chinook.sqlite` to `/opt/datapilot/data/chinook.sqlite` (`chmod 644`).
 5. Apply CloudWatch Agent config:
    ```bash
@@ -148,8 +148,7 @@ In **GitHub → Settings → Secrets and variables → Actions**:
   - `ECR_FRONTEND_REPO`: `datapilot-frontend`
   - `NEXT_PUBLIC_SUPABASE_URL`: your Supabase project URL
   - `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`: your publishable/anon key (never service-role!)
-  - `NEXT_PUBLIC_LANGFUSE_URL`: optional
-  - `NEXT_PUBLIC_GRAFANA_URL`: optional (leave blank if Grafana isn't deployed)
+  - *(Monitoring links `LANGFUSE_URL` and `GRAFANA_URL` are runtime variables in `/opt/datapilot/env/frontend.env`, not GitHub build-time variables.)*
 - Create a GitHub **Environment** named `production` with required reviewers enabled.
 
 ---
