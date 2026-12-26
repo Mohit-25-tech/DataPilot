@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { getPublicOrigin } from '@/lib/http-origin'
 import { createClient, type PendingCookie } from '@/lib/supabase/server'
 
 const ALLOWED_OTP_TYPES = new Set(['signup', 'recovery', 'email', 'email_change'] as const)
@@ -34,19 +35,10 @@ function redirectWithCookies(url: URL, pendingCookies: PendingCookie[]) {
   return response
 }
 
-function publicBaseUrl(request: NextRequest): string {
-  const fwdHost = request.headers.get('x-forwarded-host')?.split(',')[0]?.trim()
-  const fwdProto = request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim()
-  if (fwdHost && fwdProto && (fwdProto === 'http' || fwdProto === 'https') && /^[A-Za-z0-9.:-]+$/.test(fwdHost)) {
-    return `${fwdProto}://${fwdHost}`
-  }
-  return request.url
-}
-
 export async function GET(request: NextRequest) {
   const pendingCookies: PendingCookie[] = []
   const client = await createClient(pendingCookies)
-  const baseUrl = publicBaseUrl(request)
+  const baseUrl = getPublicOrigin(request)
   if (!client) return NextResponse.redirect(new URL('/login?error=configuration', baseUrl))
 
   const params = request.nextUrl.searchParams

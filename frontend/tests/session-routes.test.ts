@@ -63,11 +63,54 @@ it('ends the cookie session on logout', async () => {
 })
 
 it('uses forwarded HTTPS origin headers on auth callback behind a reverse proxy', async () => {
-  const response = await callback(new NextRequest('http://127.0.0.1:3001/auth/callback?code=valid', {
+  const response = await callback(new NextRequest('http://0.0.0.0:3001/auth/callback?code=valid', {
     headers: {
       'x-forwarded-proto': 'https',
       'x-forwarded-host': 'app.example.com',
     },
   }))
   expect(response.headers.get('location')).toBe('https://app.example.com/app')
+})
+
+it('redirects logout to public HTTPS origin (never 0.0.0.0:3001), sets no-store, and clears auth cookies', async () => {
+  createClient.mockImplementationOnce(async (pendingCookies?: Array<{ name: string; value: string; options: Record<string, unknown> }>) => {
+    pendingCookies?.push({ name: 'sb-test-auth', value: '', options: { path: '/', maxAge: 0 } })
+    return { auth: { exchangeCodeForSession, verifyOtp, signOut } }
+  })
+  const response = await logout(new Request('https://0.0.0.0:3001/auth/logout', {
+    method: 'POST',
+    headers: {
+      'x-forwarded-proto': 'https',
+      'x-forwarded-host': 'datapilot-ai.duckdns.org',
+      host: '0.0.0.0:3001',
+    },
+  }))
+  expect(signOut).toHaveBeenCalledOnce()
+  expect(response.status).toBe(303)
+  expect(response.headers.get('location')).toBe('https://datapilot-ai.duckdns.org/')
+  expect(response.headers.get('cache-control')).toBe('no-store')
+  expect(response.headers.get('set-cookie')).toContain('sb-test-auth=')
+})
+
+it('rejects malformed or wildcard forwarded host headers on logout', async () => {
+  const response = await logout(new Request('http://0.0.0.0:3001/auth/logout', {
+    method: 'POST',
+    headers: {
+      'x-forwarded-proto': 'https',
+      'x-forwarded-host': 'evil.example/steal@foo',
+      host: 'datapilot-ai.duckdns.org',
+    },
+  }))
+  expect(response.status).toBe(303)
+  expect(response.headers.get('location')).toBe('https://datapilot-ai.duckdns.org/')
+
+  const wildcardOnly = await logout(new Request('http://0.0.0.0:3001/auth/logout', {
+    method: 'POST',
+    headers: {
+      'x-forwarded-proto': 'https',
+      'x-forwarded-host': '0.0.0.0:3001',
+      host: 'localhost:3001',
+    },
+  }))
+  expect(wildcardOnly.headers.get('location')).toBe('https://localhost:3001/')
 })

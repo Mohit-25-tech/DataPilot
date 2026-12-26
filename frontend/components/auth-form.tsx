@@ -48,13 +48,14 @@ export function AuthForm({ mode }: { mode: Mode }) {
   const router = useRouter()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
 
   useEffect(() => {
-    if (mode !== 'login') return
+    if (mode !== 'login' && mode !== 'forgot') return
     const code = new URLSearchParams(window.location.search).get('error')
     if (!code) return
     const text =
@@ -65,7 +66,7 @@ export function AuthForm({ mode }: { mode: Mode }) {
           : code === 'pkce'
             ? 'Confirmation could not start a session in this browser (for example, if the link opened in a different browser or app). If your email is already confirmed, sign in below.'
             : code === 'recovery_expired'
-              ? 'This password reset link is invalid or expired. Request a new link from the Forgot password page.'
+              ? 'This password reset link is invalid or expired. Request a new link below.'
               : 'That confirmation link is invalid or expired. Request a new link or try signing in.'
     const id = window.setTimeout(() => setError(text), 0)
     return () => window.clearTimeout(id)
@@ -82,13 +83,13 @@ export function AuthForm({ mode }: { mode: Mode }) {
     try {
       const client = createClient()
       if (mode === 'login') {
-        const { error } = await client.auth.signInWithPassword({ email, password })
+        const { error } = await client.auth.signInWithPassword({ email: email.trim(), password })
         if (error) throw error
         router.replace('/app')
         router.refresh()
       } else if (mode === 'signup') {
         const { data, error } = await client.auth.signUp({
-          email,
+          email: email.trim(),
           password,
           options: { emailRedirectTo: `${window.location.origin}/auth/callback` },
         })
@@ -97,26 +98,44 @@ export function AuthForm({ mode }: { mode: Mode }) {
           router.replace('/app')
           router.refresh()
         } else {
-          setMessage('Check your inbox for a confirmation link, then sign in.')
+          setMessage(
+            'If this email is eligible for a new account, we sent a confirmation link. If you already have an account, sign in or use Forgot password.',
+          )
         }
       } else if (mode === 'forgot') {
-        const { error } = await client.auth.resetPasswordForEmail(email, {
+        const { error } = await client.auth.resetPasswordForEmail(email.trim(), {
           redirectTo: `${window.location.origin}/auth/callback?next=/auth/reset-password`,
         })
         if (error) throw error
-        setMessage('If an account exists, a reset link has been sent.')
+        setMessage(
+          'If an account exists for that email, a password reset link has been sent. Check your inbox and spam folder.',
+        )
       } else {
+        if (password !== confirmPassword) {
+          setError('Passwords do not match. Please re-enter both fields.')
+          return
+        }
         const { error } = await client.auth.updateUser({ password })
         if (error) throw error
-        setMessage('Password updated. You can continue to your workspace.')
+        setPassword('')
+        setConfirmPassword('')
+        setMessage('Password updated successfully. You can continue to your workspace.')
       }
     } catch (failure) {
+      const errCode =
+        failure && typeof failure === 'object' && 'code' in failure && typeof failure.code === 'string'
+          ? failure.code.toLowerCase()
+          : ''
       setError(
         failure instanceof Error && failure.message === 'Authentication is not configured'
           ? failure.message
           : mode === 'login'
             ? 'Unable to sign in. Check your email and password, and confirm your email if you just signed up.'
-            : 'Unable to complete this request. Check your details and try again.',
+            : mode === 'reset' && errCode === 'same_password'
+              ? 'Choose a new password that is different from your current password.'
+              : mode === 'reset' && (errCode === 'session_expired' || errCode === 'auth_session_missing')
+                ? 'Your reset session expired. Request a new link from Forgot password.'
+                : 'Unable to complete this request. Check your details and try again.',
       )
     } finally {
       setBusy(false)
@@ -190,9 +209,26 @@ export function AuthForm({ mode }: { mode: Mode }) {
                 </div>
                 {mode === 'signup' && (
                   <p className="text-[11px] text-muted-foreground">
-                    If email confirmation is enabled, you will receive a verification link before first sign-in.
+                    If email confirmation is enabled, new accounts receive a verification link before first sign-in.
                   </p>
                 )}
+              </div>
+            )}
+
+            {mode === 'reset' && (
+              <div className="space-y-1.5">
+                <Label htmlFor="auth-password-confirm">Confirm new password</Label>
+                <Input
+                  id="auth-password-confirm"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  required
+                  minLength={8}
+                  value={confirmPassword}
+                  onChange={event => setConfirmPassword(event.target.value)}
+                  placeholder="Re-enter your new password"
+                  className="h-10"
+                />
               </div>
             )}
 

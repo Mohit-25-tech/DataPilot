@@ -27,27 +27,50 @@ it('signs in and opens the protected workspace', async () => {
   expect(replace).toHaveBeenCalledWith('/app')
 })
 
-it('signs up with email confirmation callback', async () => {
+it('signs up with enumeration-safe messaging for new and existing emails', async () => {
+  // Simulate existing account response (Supabase returns null session & empty identities with no error).
+  signUp.mockResolvedValueOnce({ data: { user: { identities: [] }, session: null }, error: null })
   render(<AuthForm mode="signup" />)
-  fireEvent.change(screen.getByRole('textbox', { name: 'Email address' }), { target: { value: 'user@example.com' } })
+  fireEvent.change(screen.getByRole('textbox', { name: 'Email address' }), { target: { value: ' existing@example.com ' } })
   fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'password123' } })
   fireEvent.click(screen.getByRole('button', { name: /Create account/ }))
   await waitFor(() => expect(signUp).toHaveBeenCalled())
+  expect(signUp.mock.calls[0][0].email).toBe('existing@example.com')
   expect(signUp.mock.calls[0][0].options.emailRedirectTo).toContain('/auth/callback')
-  expect(screen.getByRole('status')).toHaveTextContent('Check your inbox')
+  const status = screen.getByRole('status')
+  expect(status).toHaveTextContent('If this email is eligible for a new account')
+  expect(status).toHaveTextContent('Forgot password')
 })
 
-it('requests a reset link and updates the password', async () => {
+it('requests a reset link, shows recovery_expired on forgot page, and validates reset confirmation', async () => {
+  window.history.replaceState({}, '', '/forgot-password?error=recovery_expired')
   const first = render(<AuthForm mode="forgot" />)
-  fireEvent.change(screen.getByRole('textbox', { name: 'Email address' }), { target: { value: 'user@example.com' } })
+  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('password reset link is invalid or expired'))
+  fireEvent.change(screen.getByRole('textbox', { name: 'Email address' }), { target: { value: ' user@example.com ' } })
   fireEvent.click(screen.getByRole('button', { name: /Send reset link/ }))
   await waitFor(() => expect(resetPasswordForEmail).toHaveBeenCalled())
-  expect(resetPasswordForEmail.mock.calls[0][1].redirectTo).toContain('/auth/reset-password')
+  expect(resetPasswordForEmail.mock.calls[0][0]).toBe('user@example.com')
+  expect(resetPasswordForEmail.mock.calls[0][1].redirectTo).toContain('/auth/callback?next=/auth/reset-password')
+  expect(screen.getByRole('status')).toHaveTextContent('spam folder')
   first.unmount()
+  window.history.replaceState({}, '', '/')
+
   render(<AuthForm mode="reset" />)
   fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'different123' } })
+  fireEvent.change(screen.getByLabelText('Confirm new password'), { target: { value: 'mismatch123' } })
+  fireEvent.click(screen.getByRole('button', { name: /Update password/ }))
+  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Passwords do not match'))
+  expect(updateUser).not.toHaveBeenCalled()
+
+  updateUser.mockResolvedValueOnce({ error: { code: 'same_password', message: 'Same password' } })
+  fireEvent.change(screen.getByLabelText('Confirm new password'), { target: { value: 'different123' } })
+  fireEvent.click(screen.getByRole('button', { name: /Update password/ }))
+  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('different from your current password'))
+
+  updateUser.mockResolvedValueOnce({ error: null })
   fireEvent.click(screen.getByRole('button', { name: /Update password/ }))
   await waitFor(() => expect(updateUser).toHaveBeenCalledWith({ password: 'different123' }))
+  expect(await screen.findByRole('status')).toHaveTextContent('Password updated successfully')
 })
 
 it('shows distinct error messages for configuration, expired, pkce, recovery, and confirmation errors', async () => {
