@@ -296,10 +296,24 @@ export function Workspace() {
   const [chartTarget, setChartTarget] = useState<AgentResponse | null>(null)
   const [chartTitle, setChartTitle] = useState('')
   const [chartType, setChartType] = useState<SavedChartType>('bar')
+  const [dashboardMode, setDashboardMode] = useState<'none' | 'existing' | 'new'>('none')
+  const [selectedDashboardId, setSelectedDashboardId] = useState('')
+  const [newDashboardTitle, setNewDashboardTitle] = useState('')
+  const [newDashboardDescription, setNewDashboardDescription] = useState('')
+  const [chartFormError, setChartFormError] = useState<string | null>(null)
+  const [hasCreatedDashboard, setHasCreatedDashboard] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
   const inFlightRef = useRef(false)
   const prevConnectionRef = useRef(activeConnectionId)
   const requestEpochRef = useRef(0)
+  const saveChartInFlightRef = useRef(false)
+  const pendingSaveRef = useRef<{
+    targetRequestId: string
+    savedQueryId?: string
+    visualizationId?: string
+    dashboardId?: string
+    dashboardTitle?: string
+  } | null>(null)
 
   const tablesQuery = useQuery({
     queryKey: ['tables', activeConnectionId],
@@ -311,6 +325,12 @@ export function Workspace() {
     queryFn: ({ signal }) => api.account(signal),
     retry: false,
     staleTime: 60_000,
+  })
+  const dashboardsQuery = useQuery({
+    queryKey: ['dashboards'],
+    queryFn: ({ signal }) => api.dashboards(signal),
+    enabled: chartDialogOpen,
+    retry: false,
   })
   const preferredChart = accountQuery.data?.default_chart_type || 'auto'
   const activeDbName =
@@ -341,6 +361,14 @@ export function Workspace() {
       setChartTarget(null)
       setChartDialogOpen(false)
       setChartTitle('')
+      setDashboardMode('none')
+      setSelectedDashboardId('')
+      setNewDashboardTitle('')
+      setNewDashboardDescription('')
+      setChartFormError(null)
+      setHasCreatedDashboard(false)
+      pendingSaveRef.current = null
+      saveChartInFlightRef.current = false
     }, 0)
     return () => window.clearTimeout(id)
   }, [activeConnectionId])
@@ -437,39 +465,173 @@ export function Workspace() {
     },
   })
 
+  function resetChartDialog() {
+    setChartDialogOpen(false)
+    setChartTarget(null)
+    setChartTitle('')
+    setDashboardMode('none')
+    setSelectedDashboardId('')
+    setNewDashboardTitle('')
+    setNewDashboardDescription('')
+    setChartFormError(null)
+    setHasCreatedDashboard(false)
+    pendingSaveRef.current = null
+    saveChartInFlightRef.current = false
+  }
+
+  function openChartDialog(item: AgentResponse) {
+    const resolvedQuestion = item.context?.resolved_question || item.question
+    setChartTarget(item)
+    setChartTitle(resolvedQuestion.slice(0, 80))
+    setChartType(toSavedChartType(chartOverrides[item.request_id] || item.analysis?.recommended_chart.type))
+    setDashboardMode('none')
+    setSelectedDashboardId('')
+    setNewDashboardTitle('')
+    setNewDashboardDescription('')
+    setChartFormError(null)
+    setHasCreatedDashboard(false)
+    pendingSaveRef.current = { targetRequestId: item.request_id }
+    saveChartInFlightRef.current = false
+    setChartDialogOpen(true)
+  }
+
   const saveChartMutation = useMutation({
     mutationFn: async (item: AgentResponse) => {
       const resolvedQuestion = item.context?.resolved_question || item.question
+      const effectiveTitle = chartTitle.trim() || resolvedQuestion.slice(0, 80)
       const rec = item.analysis?.recommended_chart
-      const saved = await api.createSavedQuery({
-        title: chartTitle.trim() || resolvedQuestion.slice(0, 80),
-        question: resolvedQuestion,
-        sql_text: item.status === 'completed' ? item.sql : null,
-        connection_id: requestConnections[item.request_id] || activeConnectionId,
-      })
-      return api.createVisualization({
-        saved_query_id: saved.id,
-        title: chartTitle.trim() || resolvedQuestion.slice(0, 80),
-        chart_type: chartType,
-        ...(rec && (rec.x_key || rec.y_key)
-          ? { config: { x_key: rec.x_key ?? null, y_key: rec.y_key ?? null } }
-          : {}),
-      })
+      const initial = pendingSaveRef.current
+      let progress =
+        initial && initial.targetRequestId === item.request_id
+          ? { ...initial }
+          : { targetRequestId: item.request_id }
+      pendingSaveRef.current = progress
+
+      if (dashboardMode === 'existing' && !selectedDashboardId) {
+        throw new Error('Select a dashboard or choose Library only.')
+      }
+      if (dashboardMode === 'new' && !newDashboardTitle.trim() && !progress.dashboardId) {
+        throw new Error('Enter a title for the new dashboard.')
+      }
+
+      let savedQueryId = progress.savedQueryId
+      if (!savedQueryId) {
+        const saved = await api.createSavedQuery({
+          title: effectiveTitle,
+          question: resolvedQuestion,
+          sql_text: item.status === 'completed' ? item.sql : null,
+          connection_id: requestConnections[item.request_id] || activeConnectionId,
+        })
+        savedQueryId = saved.id
+        progress = { ...progress, savedQueryId }
+        pendingSaveRef.current = progress
+      }
+
+      let visualizationId = progress.visualizationId
+      if (!visualizationId) {
+        const viz = await api.createVisualization({
+          saved_query_id: savedQueryId,
+          title: effectiveTitle,
+          chart_type: chartType,
+          ...(rec && (rec.x_key || rec.y_key)
+            ? { config: { x_key: rec.x_key ?? null, y_key: rec.y_key ?? null } }
+            : {}),
+        })
+        visualizationId = viz.id
+        progress = { ...progress, visualizationId }
+        pendingSaveRef.current = progress
+      }
+
+      let attachedDashboardId: string | null = null
+      let attachedDashboardTitle: string | null = null
+
+      if (dashboardMode === 'existing') {
+        const existingDash = (dashboardsQuery.data || []).find(d => d.id === selectedDashboardId)
+        attachedDashboardId = selectedDashboardId
+        attachedDashboardTitle = existingDash?.title || 'selected dashboard'
+        await api.addDashboardItem(selectedDashboardId, {
+          visualization_id: visualizationId,
+          width: 'half',
+        })
+      } else if (dashboardMode === 'new') {
+        let createdDashboardId = progress.dashboardId
+        if (!createdDashboardId) {
+          const created = await api.createDashboard({
+            title: newDashboardTitle.trim(),
+            description: newDashboardDescription.trim() || null,
+          })
+          createdDashboardId = created.id
+          progress = { ...progress, dashboardId: created.id, dashboardTitle: created.title }
+          pendingSaveRef.current = progress
+          setHasCreatedDashboard(true)
+        }
+        attachedDashboardId = createdDashboardId
+        attachedDashboardTitle = progress.dashboardTitle || newDashboardTitle.trim()
+        await api.addDashboardItem(attachedDashboardId, {
+          visualization_id: visualizationId,
+          width: 'half',
+        })
+      }
+
+      return {
+        mode: dashboardMode,
+        dashboardId: attachedDashboardId,
+        dashboardTitle: attachedDashboardTitle,
+      }
     },
-    onSuccess: (_viz, item) => {
-      setChartDialogOpen(false)
-      setChartTarget(null)
-      setChartTitle('')
-      setSavedNotices(prev => ({ ...prev, [item.request_id]: 'Visualization saved. Add it to any personal dashboard.' }))
-      toast.success('Visualization saved')
+    onSuccess: (outcome, item) => {
+      resetChartDialog()
+      const noticeText =
+        outcome.mode === 'existing'
+          ? `Visualization saved and added to “${outcome.dashboardTitle}”.`
+          : outcome.mode === 'new'
+            ? `Visualization saved to new dashboard “${outcome.dashboardTitle}”.`
+            : 'Visualization saved. Add it to any personal dashboard.'
+      setSavedNotices(prev => ({ ...prev, [item.request_id]: noticeText }))
+      toast.success(
+        outcome.mode === 'none'
+          ? 'Visualization saved'
+          : `Saved to “${outcome.dashboardTitle}”`,
+      )
       void queryClient.invalidateQueries({ queryKey: ['saved-queries'] })
       void queryClient.invalidateQueries({ queryKey: ['visualizations'] })
+      if (outcome.dashboardId) {
+        void queryClient.invalidateQueries({ queryKey: ['dashboards'] })
+        void queryClient.invalidateQueries({ queryKey: ['dashboard', outcome.dashboardId] })
+      }
     },
     onError: err => {
-      const msg = err instanceof ApiError ? err.message : 'Could not save visualization.'
+      const msg = err instanceof ApiError
+        ? err.message
+        : err instanceof Error
+          ? err.message
+          : 'Could not save visualization.'
+      setChartFormError(msg)
       toast.error(msg)
     },
+    onSettled: () => {
+      saveChartInFlightRef.current = false
+    },
   })
+
+  function submitSaveChart() {
+    if (!chartTarget || saveChartInFlightRef.current || saveChartMutation.isPending) return
+    if (!chartTitle.trim()) {
+      setChartFormError('Enter a visualization title.')
+      return
+    }
+    if (dashboardMode === 'existing' && !selectedDashboardId) {
+      setChartFormError('Select an existing dashboard or switch mode.')
+      return
+    }
+    if (dashboardMode === 'new' && !newDashboardTitle.trim() && !pendingSaveRef.current?.dashboardId) {
+      setChartFormError('Enter a title for the new dashboard.')
+      return
+    }
+    setChartFormError(null)
+    saveChartInFlightRef.current = true
+    saveChartMutation.mutate(chartTarget)
+  }
 
   const latest = history[0]
   const latestWithResult = history.find(item => item.result != null)
@@ -489,9 +651,7 @@ export function Workspace() {
     setSavedNotices({})
     setLastQuestion('')
     setQuestion('')
-    setChartTarget(null)
-    setChartDialogOpen(false)
-    setChartTitle('')
+    resetChartDialog()
     resetConversation()
     void api.resetConversation(oldSession, activeConnectionId).catch(() => undefined)
   }
@@ -788,13 +948,7 @@ export function Workspace() {
                         <Button
                           size="sm"
                           variant="outline"
-                          onClick={() => {
-                            const resolvedQuestion = item.context?.resolved_question || item.question
-                            setChartTarget(item)
-                            setChartTitle(resolvedQuestion.slice(0, 80))
-                            setChartType(toSavedChartType(chartOverrides[item.request_id] || item.analysis?.recommended_chart.type))
-                            setChartDialogOpen(true)
-                          }}
+                          onClick={() => openChartDialog(item)}
                         >
                           <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
                           Save visualization
@@ -943,12 +1097,18 @@ export function Workspace() {
       </Sheet>
 
       {/* Save Visualization Dialog */}
-      <Dialog open={chartDialogOpen} onOpenChange={setChartDialogOpen}>
+      <Dialog
+        open={chartDialogOpen}
+        onOpenChange={open => {
+          if (open) setChartDialogOpen(true)
+          else resetChartDialog()
+        }}
+      >
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Save visualization</DialogTitle>
             <DialogDescription>
-              Saves this query and visualization configuration so you can add it to any personal dashboard.
+              Save this chart to your library, attach it to an existing dashboard, or create a new dashboard right away.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-1">
@@ -958,7 +1118,10 @@ export function Workspace() {
                 id="viz-title"
                 value={chartTitle}
                 maxLength={120}
-                onChange={event => setChartTitle(event.target.value)}
+                onChange={event => {
+                  setChartTitle(event.target.value)
+                  setChartFormError(null)
+                }}
                 placeholder="Revenue by country"
               />
             </div>
@@ -977,16 +1140,143 @@ export function Workspace() {
                 </SelectContent>
               </Select>
             </div>
+
+            <div className="space-y-2 border-t border-border pt-3">
+              <span className="text-xs font-medium text-foreground">Dashboard assignment</span>
+              <div
+                role="group"
+                aria-label="Dashboard assignment mode"
+                className="grid grid-cols-3 gap-1 rounded-md border border-border bg-surface-2 p-1"
+              >
+                {(
+                  [
+                    ['none', 'Library only'],
+                    ['existing', 'Existing dashboard'],
+                    ['new', 'New dashboard'],
+                  ] as const
+                ).map(([mode, label]) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    aria-pressed={dashboardMode === mode}
+                    disabled={saveChartMutation.isPending}
+                    onClick={() => {
+                      setDashboardMode(mode)
+                      setChartFormError(null)
+                      setHasCreatedDashboard(false)
+                      if (pendingSaveRef.current) {
+                        const { targetRequestId, savedQueryId, visualizationId } = pendingSaveRef.current
+                        pendingSaveRef.current = { targetRequestId, savedQueryId, visualizationId }
+                      }
+                    }}
+                    className={cn(
+                      'rounded-sm px-2 py-1.5 text-[11px] font-medium transition-colors',
+                      dashboardMode === mode
+                        ? 'bg-card text-foreground shadow-[var(--shadow)]'
+                        : 'text-muted-foreground hover:text-foreground',
+                    )}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {dashboardMode === 'existing' && (
+                <div className="space-y-1.5 pt-1">
+                  {dashboardsQuery.isPending ? (
+                    <p className="text-[11px] text-muted-foreground">Loading dashboards…</p>
+                  ) : dashboardsQuery.isError ? (
+                    <ErrorBanner
+                      title="Could not load dashboards"
+                      message="Retry loading dashboards, or create a new one instead."
+                      onRetry={() => void dashboardsQuery.refetch()}
+                    />
+                  ) : !(dashboardsQuery.data || []).length ? (
+                    <p className="rounded-md border border-dashed border-border bg-surface-2/40 px-3 py-2 text-[11px] text-muted-foreground">
+                      No dashboards yet. Switch to New dashboard to create one and attach this chart.
+                    </p>
+                  ) : (
+                    <>
+                      <Label htmlFor="viz-dashboard">Select dashboard</Label>
+                      <Select
+                        value={selectedDashboardId}
+                        onValueChange={value => {
+                          setSelectedDashboardId(value)
+                          setChartFormError(null)
+                        }}
+                      >
+                        <SelectTrigger id="viz-dashboard" aria-label="Select dashboard">
+                          <SelectValue placeholder="Choose a dashboard…" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {(dashboardsQuery.data || []).map(dash => (
+                            <SelectItem key={dash.id} value={dash.id}>
+                              {dash.title}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {dashboardMode === 'new' && (
+                <div className="space-y-2.5 pt-1">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="viz-new-dash-title">Dashboard title</Label>
+                    <Input
+                      id="viz-new-dash-title"
+                      maxLength={120}
+                      value={newDashboardTitle}
+                      onChange={event => {
+                        setNewDashboardTitle(event.target.value)
+                        setChartFormError(null)
+                      }}
+                      placeholder="Executive Overview"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="viz-new-dash-desc">Description (optional)</Label>
+                    <Input
+                      id="viz-new-dash-desc"
+                      maxLength={1000}
+                      value={newDashboardDescription}
+                      onChange={event => setNewDashboardDescription(event.target.value)}
+                      placeholder="Key KPIs and category trends"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {chartFormError && (
+              <p role="alert" className="rounded-md border border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                {chartFormError}
+              </p>
+            )}
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setChartDialogOpen(false)}>
+            <Button variant="outline" disabled={saveChartMutation.isPending} onClick={resetChartDialog}>
               Cancel
             </Button>
             <Button
-              disabled={!chartTarget || !chartTitle.trim() || saveChartMutation.isPending}
-              onClick={() => chartTarget && saveChartMutation.mutate(chartTarget)}
+              disabled={
+                !chartTarget ||
+                !chartTitle.trim() ||
+                saveChartMutation.isPending ||
+                (dashboardMode === 'existing' && (dashboardsQuery.isPending || !selectedDashboardId)) ||
+                (dashboardMode === 'new' && !newDashboardTitle.trim() && !hasCreatedDashboard)
+              }
+              onClick={submitSaveChart}
             >
-              {saveChartMutation.isPending ? 'Saving…' : 'Save visualization'}
+              {saveChartMutation.isPending
+                ? 'Saving…'
+                : dashboardMode === 'none'
+                  ? 'Save visualization'
+                  : dashboardMode === 'existing'
+                    ? 'Save & add to dashboard'
+                    : 'Create & save chart'}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -434,6 +434,55 @@ def test_dashboard_crud_reorder_cross_user_and_refresh(monkeypatch):
     app.dependency_overrides.pop(require_user, None)
 
 
+def test_dashboard_item_attach_enforces_owner_isolation(monkeypatch):
+    alice_dash_id = str(uuid4())
+    alice_viz_id = str(uuid4())
+    bob_viz_id = str(uuid4())
+    now = datetime.now(timezone.utc)
+
+    def fake_add(owner_id, dashboard_id, data):
+        if owner_id != ALICE.id or str(dashboard_id) != alice_dash_id:
+            raise LookupError("Dashboard not found")
+        if data.visualization_id != alice_viz_id:
+            raise LookupError("Referenced visualization not found")
+        return DashboardDetail(
+            id=alice_dash_id,
+            title="Alice Dash",
+            description=None,
+            item_count=1,
+            created_at=now,
+            updated_at=now,
+            items=[],
+        )
+
+    monkeypatch.setattr(workspace_api, "add_dashboard_item", fake_add)
+    client = TestClient(app)
+
+    # Bob cannot attach his visualization to Alice's dashboard.
+    app.dependency_overrides[require_user] = lambda: BOB
+    cross_dash = client.post(
+        f"/api/v1/workspace/dashboards/{alice_dash_id}/items",
+        json={"visualization_id": bob_viz_id, "width": "half"},
+    )
+    assert cross_dash.status_code == 404
+
+    # Alice cannot attach Bob's visualization to her dashboard.
+    app.dependency_overrides[require_user] = lambda: ALICE
+    cross_viz = client.post(
+        f"/api/v1/workspace/dashboards/{alice_dash_id}/items",
+        json={"visualization_id": bob_viz_id, "width": "half"},
+    )
+    assert cross_viz.status_code == 404
+
+    # Alice can attach her own visualization to her own dashboard.
+    ok = client.post(
+        f"/api/v1/workspace/dashboards/{alice_dash_id}/items",
+        json={"visualization_id": alice_viz_id, "width": "half"},
+    )
+    assert ok.status_code == 200
+    app.dependency_overrides.pop(require_user, None)
+
+
 def test_agent_ask_reports_history_saved_header_explicitly(monkeypatch):
     class FakeAgent:
         async def ask(self, request):
