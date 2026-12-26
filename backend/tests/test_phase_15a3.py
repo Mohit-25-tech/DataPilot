@@ -708,8 +708,7 @@ def test_reorder_ties_nulls_aliases_offset_recursive_and_collision(tmp_path: Pat
     schema = _make_pg_ecommerce_schema()
     validator = SqlValidator(schema, postgres_policy_for_schema(schema))
     nulls_sql = (
-        "SELECT name, id FROM public.categories "
-        "ORDER BY name DESC NULLS LAST LIMIT 5"
+        "SELECT name, id FROM public.categories ORDER BY name DESC NULLS LAST LIMIT 5"
     )
     nulls_asc = rewrite_sql_order(nulls_sql, "asc", dialect="postgresql")
     assert nulls_asc is not None
