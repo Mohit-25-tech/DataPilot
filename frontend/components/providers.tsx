@@ -5,8 +5,8 @@ import { createContext, useCallback, useContext, useEffect, useState, type React
 import type { AgentResponse } from '@/lib/types'
 
 const client = new QueryClient({ defaultOptions: { queries: { retry: 1, staleTime: 15_000, refetchOnWindowFocus: false } } })
-const ACTIVE_CONN_KEY = 'datapilot-active-connection'
-const SESSION_KEY = 'datapilot-conversation-session'
+export const ACTIVE_CONN_KEY = 'datapilot-active-connection'
+export const SESSION_KEY = 'datapilot-conversation-session'
 
 function createSessionId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {

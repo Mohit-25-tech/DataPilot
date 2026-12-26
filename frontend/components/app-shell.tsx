@@ -2,7 +2,8 @@
 
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { toast } from 'sonner'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Activity,
@@ -26,7 +27,7 @@ import {
   Sun,
 } from 'lucide-react'
 import { api } from '@/lib/api'
-import { useActiveConnection } from '@/components/providers'
+import { ACTIVE_CONN_KEY, SESSION_KEY, useActiveConnection, useHistory } from '@/components/providers'
 import { BrandLogo } from '@/components/landing/brand-logo'
 import { CommandPalette } from '@/components/shared/command-palette'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -160,6 +161,8 @@ export function AppShell({ children, userEmail }: { children: ReactNode; userEma
   const pathname = usePathname()
   const queryClient = useQueryClient()
   const { activeConnectionId, setActiveConnectionId } = useActiveConnection()
+  const { clear: clearHistory } = useHistory()
+  const [loggingOut, setLoggingOut] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
   const [commandOpen, setCommandOpen] = useState(false)
@@ -243,6 +246,31 @@ export function AppShell({ children, userEmail }: { children: ReactNode; userEma
       window.removeEventListener('keydown', onKey)
     }
   }, [accountOpen])
+
+  async function handleLogout(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (loggingOut) return
+    setLoggingOut(true)
+    try {
+      const response = await fetch('/auth/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+        redirect: 'manual',
+      })
+      if (response.type !== 'opaqueredirect' && !response.ok) {
+        throw new Error('Logout failed')
+      }
+      queryClient.clear()
+      clearHistory()
+      sessionStorage.removeItem(SESSION_KEY)
+      localStorage.removeItem(ACTIVE_CONN_KEY)
+      setAccountOpen(false)
+      window.location.replace('/')
+    } catch {
+      setLoggingOut(false)
+      toast.error('Could not sign out right now. Please try again.')
+    }
+  }
 
   function toggleCollapsed() {
     setCollapsed(current => {
@@ -479,14 +507,15 @@ export function AppShell({ children, userEmail }: { children: ReactNode; userEma
                     </Link>
                   </div>
                   <div className="border-t border-border pt-1">
-                    <form action="/auth/logout" method="post">
+                    <form action="/auth/logout" method="post" onSubmit={handleLogout}>
                       <button
                         role="menuitem"
                         type="submit"
-                        className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-destructive transition-colors hover:bg-destructive/10"
+                        disabled={loggingOut}
+                        className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-destructive transition-colors hover:bg-destructive/10 disabled:opacity-60"
                       >
                         <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
-                        Log out
+                        {loggingOut ? 'Signing out…' : 'Log out'}
                       </button>
                     </form>
                   </div>

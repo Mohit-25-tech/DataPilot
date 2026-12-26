@@ -81,3 +81,88 @@ it('provides keyboard-accessible navigation, mobile Sheet drawer, sidebar collap
   await user.click(screen.getByRole('button', { name: 'Switch to light theme' }))
   expect(document.documentElement).toHaveClass('light')
 })
+
+it('clears client user state and redirects directly to landing page on logout', async () => {
+  const user = userEvent.setup()
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+    type: 'opaqueredirect',
+    ok: false,
+    status: 0,
+  } as Response)
+  const replaceSpy = vi.fn()
+  const originalLocation = window.location
+  Object.defineProperty(window, 'location', {
+    configurable: true,
+    value: { ...originalLocation, replace: replaceSpy },
+  })
+  localStorage.setItem('datapilot-active-connection', 'demo')
+  sessionStorage.setItem('datapilot-conversation-session', 'sess-abc')
+
+  try {
+    render(
+      <TooltipProvider>
+        <Providers>
+          <AppShell userEmail="test@example.com">
+            <h1>Dashboard content</h1>
+          </AppShell>
+        </Providers>
+      </TooltipProvider>,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Account menu' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Log out' }))
+
+    await waitFor(() => expect(replaceSpy).toHaveBeenCalledWith('/'))
+    expect(fetchSpy).toHaveBeenCalledWith('/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      redirect: 'manual',
+    })
+    expect(localStorage.getItem('datapilot-active-connection')).toBeNull()
+    expect(sessionStorage.getItem('datapilot-conversation-session')).toBeNull()
+  } finally {
+    fetchSpy.mockRestore()
+    Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
+  }
+})
+
+it('preserves client state and keeps logout retryable if logout fails', async () => {
+  const user = userEvent.setup()
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+    type: 'basic',
+    ok: false,
+    status: 500,
+  } as Response)
+  const replaceSpy = vi.fn()
+  const originalLocation = window.location
+  Object.defineProperty(window, 'location', {
+    configurable: true,
+    value: { ...originalLocation, replace: replaceSpy },
+  })
+  localStorage.setItem('datapilot-active-connection', 'demo')
+  sessionStorage.setItem('datapilot-conversation-session', 'sess-abc')
+
+  try {
+    render(
+      <TooltipProvider>
+        <Providers>
+          <AppShell userEmail="test@example.com">
+            <h1>Dashboard content</h1>
+          </AppShell>
+        </Providers>
+      </TooltipProvider>,
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Account menu' }))
+    await user.click(screen.getByRole('menuitem', { name: 'Log out' }))
+
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1))
+    expect(replaceSpy).not.toHaveBeenCalled()
+    expect(localStorage.getItem('datapilot-active-connection')).toBe('demo')
+    expect(sessionStorage.getItem('datapilot-conversation-session')).toBe('sess-abc')
+    expect(await screen.findByRole('menuitem', { name: 'Log out' })).not.toBeDisabled()
+  } finally {
+    fetchSpy.mockRestore()
+    Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
+  }
+})

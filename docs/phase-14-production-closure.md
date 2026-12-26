@@ -67,9 +67,9 @@ Full commands live in [aws-deployment-guide.md](aws-deployment-guide.md):
 ## 5. Known Issues & Deferred Items (Phase 15 Backlog)
 
 ### Functional Bugs
-1. **Logout redirects to `0.0.0.0:3001`:** Logout sometimes redirects to the internal standalone bind address (`0.0.0.0:3001`) instead of the public HTTPS origin behind Caddy.
-2. **Logout landing destination:** Logout should redirect directly to the public landing page (`/`).
-3. **Forgot password flow missing:** Password reset / forgot password functionality is missing end-to-end.
+1. ~~**Logout redirects to `0.0.0.0:3001`:**~~ *(Fixed locally in Phase 15A.1 — pending PR/deploy.)* Logout now resolves redirects via shared `getPublicOrigin()` rejecting wildcard bind hosts (`0.0.0.0:3001`) and attaches Supabase cookie deletions onto the `303` response.
+2. ~~**Logout landing destination:**~~ *(Fixed locally in Phase 15A.1 — pending PR/deploy.)* Logout posts via `fetch`, clears React Query cache, history, `sessionStorage`, and `localStorage`, and immediately navigates to `/` without manual refresh.
+3. ~~**Forgot password flow missing:**~~ *(Hardened locally in Phase 15A.1 — pending PR/deploy & live Supabase email test.)* Added explicit `?error=recovery_expired` redirect/alert handling, trimmed email input, confirm-password validation, and `same_password` / expired-session error states.
 4. **Workspace follow-up chart persistence:** Previous charts disappear or are replaced during follow-up queries instead of remaining visible in thread history.
 5. **Top-N ascending reorder bug:** Reordering the previous "top 5" results ascending incorrectly returns the bottom 5 instead of sorting the top 5 subset ascending.
 6. **Stale KPI during clarification:** The previous query's KPI remains visible while a clarification prompt is active.
@@ -78,7 +78,7 @@ Full commands live in [aws-deployment-guide.md](aws-deployment-guide.md):
 
 ### UX Improvements
 9. **Workspace chronological ordering:** New questions and active execution indicators must appear **below** previous results (chronological conversation flow).
-10. **Existing-account signup messaging:** Improve signup feedback for already-registered email addresses without exposing account existence (enumeration-safe copy).
+10. ~~**Existing-account signup messaging:**~~ *(Fixed locally in Phase 15A.1 — pending PR/deploy.)* Replaced misleading confirmation copy with enumeration-safe guidance pointing existing users to sign in or Forgot password.
 11. **Direct dashboard assignment in Save Chart:** Save Chart should allow selecting an existing dashboard or creating a new dashboard directly inside the save flow.
 12. **Per-widget dashboard refresh:** Dashboard charts need individual execution/refresh controls in addition to refreshing the entire dashboard.
 
