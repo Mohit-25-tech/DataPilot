@@ -300,6 +300,47 @@ def _ident(name: str) -> exp.Identifier:
     return exp.to_identifier(name, quoted=_needs_quoting(name))
 
 
+_DP_RANKED_RE = re.compile(r"^_dp_ranked(?:_\d+)?$", re.I)
+
+
+def _pick_wrapper_alias(tree: exp.Expression) -> str:
+    """Choose a wrapper alias that does not collide with any table or CTE name."""
+    taken: set[str] = set()
+    for table in tree.find_all(exp.Table):
+        if table.name:
+            taken.add(table.name.casefold())
+        if table.alias:
+            taken.add(table.alias.casefold())
+    for cte in tree.find_all(exp.CTE):
+        if cte.alias:
+            taken.add(cte.alias.casefold())
+    for sub in tree.find_all(exp.Subquery):
+        if sub.alias:
+            taken.add(sub.alias.casefold())
+    if _DP_RANKED_ALIAS not in taken:
+        return _DP_RANKED_ALIAS
+    suffix = 2
+    while f"{_DP_RANKED_ALIAS}_{suffix}" in taken:
+        suffix += 1
+    return f"{_DP_RANKED_ALIAS}_{suffix}"
+
+
+def _is_simple_passthrough(outer: exp.Select, inner: exp.Select) -> bool:
+    """True only when outer SELECT projects the exact inner output names unaliased."""
+    outer_names: list[str] = []
+    for proj in outer.expressions:
+        if not isinstance(proj, exp.Column) or proj.table or not proj.name:
+            return False
+        outer_names.append(proj.name.casefold())
+    inner_names: list[str] = []
+    for proj in inner.expressions:
+        name = _projection_output_name(proj)
+        if not name:
+            return False
+        inner_names.append(name.casefold())
+    return bool(outer_names) and outer_names == inner_names
+
+
 def _unwrap_ranked_query(
     tree: exp.Select,
 ) -> tuple[exp.Select, exp.Order | None]:
@@ -307,7 +348,8 @@ def _unwrap_ranked_query(
     with_clause = tree.args.get("with_")
     outer_order = tree.args.get("order")
     if (
-        tree.args.get("where") is not None
+        outer_order is None
+        or tree.args.get("where") is not None
         or tree.args.get("group") is not None
         or tree.args.get("having") is not None
         or tree.args.get("limit") is not None
@@ -316,33 +358,52 @@ def _unwrap_ranked_query(
     ):
         return tree, None
 
-    # Case 1: SELECT ... FROM (<inner>) AS _dp_ranked ORDER BY ...
+    # Case 1: SELECT <cols> FROM (<inner LIMIT ...>) AS _dp_ranked[_N] ORDER BY ...
     from_clause = tree.args.get("from")
     if from_clause is not None and isinstance(from_clause.this, exp.Subquery):
         sub = from_clause.this
         if (
-            (sub.alias or "").casefold() == _DP_RANKED_ALIAS
+            _DP_RANKED_RE.match(sub.alias or "")
             and isinstance(sub.this, exp.Select)
             and with_clause is None
+            and (
+                sub.this.args.get("limit") is not None
+                or sub.this.args.get("offset") is not None
+            )
+            and _is_simple_passthrough(tree, sub.this)
         ):
-            return sub.this.copy(), outer_order.copy() if outer_order else None
+            return sub.this.copy(), outer_order.copy()
 
-    # Case 2: WITH ..., _dp_ranked AS (<inner>) SELECT ... FROM _dp_ranked ORDER BY ...
+    # Case 2: WITH ..., _dp_ranked[_N] AS (<inner LIMIT>) SELECT <cols> FROM it
     if (
         with_clause is not None
         and from_clause is not None
         and isinstance(from_clause.this, exp.Table)
-        and (from_clause.this.name or "").casefold() == _DP_RANKED_ALIAS
+        and _DP_RANKED_RE.match(from_clause.this.name or "")
     ):
+        wrapper_name = from_clause.this.name.casefold()
         ctes = list(with_clause.expressions)
-        if ctes and (ctes[-1].alias or "").casefold() == _DP_RANKED_ALIAS:
+        if ctes and (ctes[-1].alias or "").casefold() == wrapper_name:
             last_cte_body = ctes[-1].this
-            if isinstance(last_cte_body, exp.Select):
+            prior_names = {(c.alias or "").casefold() for c in ctes[:-1]}
+            if (
+                isinstance(last_cte_body, exp.Select)
+                and wrapper_name not in prior_names
+                and (
+                    last_cte_body.args.get("limit") is not None
+                    or last_cte_body.args.get("offset") is not None
+                )
+                and _is_simple_passthrough(tree, last_cte_body)
+            ):
                 inner = last_cte_body.copy()
                 prior_ctes = [c.copy() for c in ctes[:-1]]
                 if prior_ctes:
-                    inner.set("with_", exp.With(expressions=prior_ctes))
-                return inner, outer_order.copy() if outer_order else None
+                    new_with = exp.With(
+                        expressions=prior_ctes,
+                        recursive=bool(with_clause.args.get("recursive")),
+                    )
+                    inner.set("with_", new_with)
+                return inner, outer_order.copy()
 
     return tree, None
 
@@ -352,18 +413,19 @@ def _map_order_to_output_cols(
     inner: exp.Select,
     out_cols: list[str],
     read_dialect: str,
-) -> list[tuple[str, bool]] | None:
+) -> list[tuple[str, bool, bool | None]] | None:
     by_lower = {name.casefold(): name for name in out_cols}
     expr_sql_map: dict[str, str] = {}
     for proj, name in zip(inner.expressions, out_cols, strict=True):
         raw_expr = proj.this if isinstance(proj, exp.Alias) else proj
         expr_sql_map[raw_expr.sql(dialect=read_dialect).casefold()] = name
 
-    mapped: list[tuple[str, bool]] = []
+    mapped: list[tuple[str, bool, bool | None]] = []
     for item in order.expressions:
         if not isinstance(item, exp.Ordered):
             return None
         is_desc = bool(item.args.get("desc"))
+        nulls_first: bool | None = item.args.get("nulls_first")
         target = item.this
         col_name: str | None = None
         if isinstance(target, exp.Literal) and target.is_int:
@@ -378,7 +440,7 @@ def _map_order_to_output_cols(
             col_name = expr_sql_map.get(target.sql(dialect=read_dialect).casefold())
         if col_name is None:
             return None
-        mapped.append((col_name, is_desc))
+        mapped.append((col_name, is_desc, nulls_first))
     return mapped or None
 
 
@@ -420,6 +482,8 @@ def rewrite_sql_order(
                 return None
             if direction == "reverse":
                 item.set("desc", not bool(item.args.get("desc")))
+                if item.args.get("nulls_first") is not None:
+                    item.set("nulls_first", not bool(item.args.get("nulls_first")))
             elif idx == 0:
                 item.set("desc", direction == "desc")
         updated.set("order", new_order)
@@ -441,31 +505,40 @@ def rewrite_sql_order(
         return None
 
     outer_ordered_exprs: list[exp.Ordered] = []
-    for idx, (col_name, was_desc) in enumerate(mapped_order):
+    for idx, (col_name, was_desc, nulls_first) in enumerate(mapped_order):
+        new_nulls_first = nulls_first
         if direction == "reverse":
             new_desc = not was_desc
+            if nulls_first is not None:
+                new_nulls_first = not nulls_first
         elif idx == 0:
             new_desc = direction == "desc"
         else:
             new_desc = was_desc
-        outer_ordered_exprs.append(
-            exp.Ordered(this=exp.Column(this=_ident(col_name)), desc=new_desc)
-        )
+        ordered_kwargs: dict[str, object] = {
+            "this": exp.Column(this=_ident(col_name)),
+            "desc": new_desc,
+        }
+        if new_nulls_first is not None:
+            ordered_kwargs["nulls_first"] = new_nulls_first
+        outer_ordered_exprs.append(exp.Ordered(**ordered_kwargs))
 
     outer_projections = [exp.Column(this=_ident(name)) for name in out_cols]
     inner_copy = inner.copy()
     existing_with = inner_copy.args.pop("with_", None)
+    wrapper_alias = _pick_wrapper_alias(inner_copy if existing_with is None else inner)
 
     if existing_with is not None:
         ranked_cte = exp.CTE(
             this=inner_copy,
-            alias=exp.TableAlias(this=exp.to_identifier(_DP_RANKED_ALIAS)),
+            alias=exp.TableAlias(this=exp.to_identifier(wrapper_alias)),
         )
         new_with = exp.With(
-            expressions=[*(c.copy() for c in existing_with.expressions), ranked_cte]
+            expressions=[*(c.copy() for c in existing_with.expressions), ranked_cte],
+            recursive=bool(existing_with.args.get("recursive")),
         )
         outer = exp.Select(expressions=outer_projections).from_(
-            exp.Table(this=exp.to_identifier(_DP_RANKED_ALIAS))
+            exp.Table(this=exp.to_identifier(wrapper_alias))
         )
         outer.set("with_", new_with)
         outer.set("order", exp.Order(expressions=outer_ordered_exprs))
@@ -473,7 +546,7 @@ def rewrite_sql_order(
 
     subquery = exp.Subquery(
         this=inner_copy,
-        alias=exp.TableAlias(this=exp.to_identifier(_DP_RANKED_ALIAS)),
+        alias=exp.TableAlias(this=exp.to_identifier(wrapper_alias)),
     )
     outer = exp.Select(expressions=outer_projections).from_(subquery)
     outer.set("order", exp.Order(expressions=outer_ordered_exprs))

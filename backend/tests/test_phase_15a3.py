@@ -453,7 +453,7 @@ def test_rewrite_sql_order_postgresql_cte_and_no_limit():
     assert asc_sql is not None
     assert validator.validate(asc_sql).allowed is True
     assert "LIMIT 5" in asc_sql
-    assert asc_sql.upper().endswith("ORDER BY TOTAL_ORDERS ASC")
+    assert "ORDER BY TOTAL_ORDERS ASC" in asc_sql.upper()
 
     desc_again = rewrite_sql_order(asc_sql, "reverse", dialect="postgresql")
     assert desc_again is not None
@@ -654,5 +654,255 @@ def test_clarification_followup_and_non_additive_percentage_analysis(
             "event-level" in w.lower() or "full line quantities" in w.lower()
             for w in summary.warnings
         )
+    finally:
+        engine.dispose()
+
+
+def test_reorder_ties_nulls_aliases_offset_recursive_and_collision(tmp_path: Path):
+    # 1. Multiple ORDER BY columns, tied values, and LIMIT/OFFSET on live SQLite.
+    db_file = tmp_path / "ties.sqlite"
+    conn = sqlite3.connect(db_file)
+    conn.execute("CREATE TABLE Sales (Country TEXT, Revenue REAL)")
+    conn.executemany(
+        "INSERT INTO Sales VALUES (?, ?)",
+        [
+            ("USA", 500.0),
+            ("Canada", 300.0),
+            ("Brazil", 300.0),
+            ("France", 200.0),
+            ("Germany", 100.0),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    base = (
+        'SELECT Country AS "Country Name", Revenue '
+        "FROM Sales ORDER BY Revenue DESC, Country ASC LIMIT 3 OFFSET 1"
+    )
+    asc_sql = rewrite_sql_order(base, "asc", dialect="sqlite")
+    assert asc_sql is not None
+    rev_sql = rewrite_sql_order(asc_sql, "reverse", dialect="sqlite")
+    assert rev_sql is not None
+    rev_twice = rewrite_sql_order(rev_sql, "reverse", dialect="sqlite")
+    assert rev_twice is not None
+
+    conn = sqlite3.connect(db_file)
+    try:
+        orig_rows = conn.execute(base).fetchall()
+        asc_rows = conn.execute(asc_sql).fetchall()
+        rev_rows = conn.execute(rev_sql).fetchall()
+        twice_rows = conn.execute(rev_twice).fetchall()
+    finally:
+        conn.close()
+
+    # Window is rows 2..4: Brazil(300), Canada(300), France(200)
+    assert orig_rows == [("Brazil", 300.0), ("Canada", 300.0), ("France", 200.0)]
+    # asc flips primary (Revenue) and keeps secondary tie-breaker (Country ASC)
+    assert asc_rows == [("France", 200.0), ("Brazil", 300.0), ("Canada", 300.0)]
+    # reverse inverts both columns (exact visual reverse of asc)
+    assert rev_rows == [("Canada", 300.0), ("Brazil", 300.0), ("France", 200.0)]
+    assert twice_rows == asc_rows
+
+    # 2. NULLS FIRST / NULLS LAST preserved on asc and inverted on reverse.
+    schema = _make_pg_ecommerce_schema()
+    validator = SqlValidator(schema, postgres_policy_for_schema(schema))
+    nulls_sql = (
+        "SELECT name, id FROM public.categories "
+        "ORDER BY name DESC NULLS LAST LIMIT 5"
+    )
+    nulls_asc = rewrite_sql_order(nulls_sql, "asc", dialect="postgresql")
+    assert nulls_asc is not None
+    assert "NULLS LAST" in nulls_asc.upper()
+    assert validator.validate(nulls_asc).allowed is True
+
+    nulls_rev = rewrite_sql_order(nulls_asc, "reverse", dialect="postgresql")
+    assert nulls_rev is not None
+    # Inner keeps DESC NULLS LAST; outer flips ASC NULLS LAST to DESC (NULLS FIRST).
+    inner_part, outer_part = nulls_rev.upper().split("AS _DP_RANKED")
+    assert "NULLS LAST" in inner_part
+    assert "ORDER BY NAME DESC" in outer_part
+    assert "NULLS LAST" not in outer_part
+    assert validator.validate(nulls_rev).allowed is True
+
+    # 3. _dp_ranked CTE name collision uses _dp_ranked_2 and unwraps safely.
+    collision_sql = (
+        "WITH _dp_ranked AS (SELECT id, name FROM public.categories) "
+        "SELECT id, name FROM _dp_ranked ORDER BY id DESC LIMIT 3"
+    )
+    col_asc = rewrite_sql_order(collision_sql, "asc", dialect="postgresql")
+    assert col_asc is not None
+    assert "_dp_ranked_2" in col_asc.lower()
+    assert "WITH _dp_ranked AS" in col_asc or "WITH _DP_RANKED AS" in col_asc.upper()
+    assert validator.validate(col_asc).allowed is True
+
+    col_rev = rewrite_sql_order(col_asc, "reverse", dialect="postgresql")
+    assert col_rev is not None
+    assert "_dp_ranked_3" not in col_rev.lower()
+    assert col_rev.lower().count("_dp_ranked_2") == 2
+    assert validator.validate(col_rev).allowed is True
+
+    # 4. WITH RECURSIVE preserved.
+    rec_sql = (
+        "WITH RECURSIVE cat_cte AS ("
+        "SELECT id, name FROM public.categories"
+        ") SELECT id, name FROM cat_cte ORDER BY id DESC LIMIT 2"
+    )
+    rec_asc = rewrite_sql_order(rec_sql, "asc", dialect="postgresql")
+    assert rec_asc is not None
+    assert rec_asc.upper().startswith("WITH RECURSIVE ")
+
+
+@pytest.mark.parametrize(
+    "unsupported_sql",
+    [
+        "SELECT Country FROM Customer UNION SELECT Country FROM Customer",
+        "SELECT * FROM Customer ORDER BY Country DESC LIMIT 5",
+        "SELECT c.* FROM Customer c ORDER BY c.Country DESC LIMIT 5",
+        "SELECT Country, Country FROM Customer ORDER BY Country DESC LIMIT 5",
+        (
+            "SELECT c.Country, SUM(i.Total) AS rev FROM Customer c "
+            "JOIN Invoice i ON c.CustomerId = i.CustomerId "
+            "GROUP BY c.Country ORDER BY rev DESC, COUNT(*) ASC LIMIT 5"
+        ),
+        "SELECT Country FROM Customer LIMIT 5",
+        "NOT VALID SQL",
+    ],
+)
+def test_rewrite_sql_order_unsupported_structures_return_none(unsupported_sql: str):
+    assert rewrite_sql_order(unsupported_sql, "asc", dialect="sqlite") is None
+
+
+def test_deterministic_reorder_enforces_isolation_and_live_policy(
+    tmp_path: Path, monkeypatch
+):
+    monkeypatch.setattr(settings, "agent_allow_external_results", False)
+    db_file, engine, schema, validator = _build_revenue_db(tmp_path)
+    mcp = _LiveSqliteMCP(db_file, schema, validator)
+    model = _IntentModel()
+    store = ConversationStore(ttl_seconds=60.0)
+    cache = QueryPlanCache()
+    user_b = UUID("00000000-0000-0000-0000-0000000000bb")
+
+    try:
+        # User A executes Turn 1 on demo.
+        svc_a = AgentService(
+            client_factory=lambda: mcp,
+            model=model,
+            context=demo_context(),
+            owner_id=USER_A,
+            session_id="shared-sess",
+            conv_store=store,
+            plan_cache=cache,
+        )
+        res_a = asyncio.run(
+            svc_a.ask(
+                AgentAskRequest(
+                    question="Show the top 5 countries by total invoice revenue.",
+                    session_id="shared-sess",
+                )
+            )
+        )
+        assert res_a.status == "completed"
+
+        # User B with the SAME session_id gets NO prior SQL and must clarify.
+        svc_b = AgentService(
+            client_factory=lambda: mcp,
+            model=model,
+            context=demo_context(),
+            owner_id=user_b,
+            session_id="shared-sess",
+            conv_store=store,
+            plan_cache=cache,
+        )
+        res_b = asyncio.run(
+            svc_b.ask(
+                AgentAskRequest(
+                    question="Show the same results in ascending order.",
+                    session_id="shared-sess",
+                )
+            )
+        )
+        assert res_b.status == "clarification_required"
+        assert res_b.context is not None
+        assert res_b.context.context_used is False
+
+        # Reorder is rejected live if a referenced table is no longer permitted.
+        restricted_policy = demo_context().policy(schema)
+        empty_validator = SqlValidator(
+            schema,
+            restricted_policy.__class__(
+                allowed_tables=frozenset({"Customer"}),
+                supported_functions=restricted_policy.supported_functions,
+                version=restricted_policy.version,
+            ),
+        )
+        restricted_mcp = _LiveSqliteMCP(db_file, schema, empty_validator)
+        svc_restricted = AgentService(
+            client_factory=lambda: restricted_mcp,
+            model=model,
+            context=demo_context(),
+            owner_id=USER_A,
+            session_id="shared-sess",
+            conv_store=store,
+            plan_cache=cache,
+        )
+        res_rej = asyncio.run(
+            svc_restricted.ask(
+                AgentAskRequest(
+                    question="Show the same results in ascending order.",
+                    session_id="shared-sess",
+                )
+            )
+        )
+        assert res_rej.status == "rejected"
+        assert res_rej.result is None
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize(
+    "ambiguous_question",
+    [
+        "What is the return rate by customer segment?",
+        "What is the refund rate by region?",
+        "What is the return rate per month?",
+        "What is the return rate by order_id?",
+        "What is the churn rate by plan?",
+        "What is the return rate based on status?",
+        "What is the return rate based on the last month?",
+    ],
+)
+def test_additional_ambiguous_rate_questions_still_clarify(
+    tmp_path: Path, monkeypatch, ambiguous_question: str
+):
+    monkeypatch.setattr(settings, "agent_allow_external_results", False)
+    db_file, engine, schema, validator = _build_revenue_db(tmp_path)
+    mcp = _LiveSqliteMCP(db_file, schema, validator)
+    model = _IntentModel()
+    store = ConversationStore(ttl_seconds=60.0)
+    cache = QueryPlanCache()
+
+    try:
+        svc = AgentService(
+            client_factory=lambda: mcp,
+            model=model,
+            context=demo_context(),
+            owner_id=USER_A,
+            session_id="sess-ambig-extra",
+            conv_store=store,
+            plan_cache=cache,
+        )
+        res = asyncio.run(
+            svc.ask(
+                AgentAskRequest(
+                    question=ambiguous_question,
+                    session_id="sess-ambig-extra",
+                )
+            )
+        )
+        assert res.status == "clarification_required"
+        assert model.calls == 0
+        assert mcp.generate_calls == 0
     finally:
         engine.dispose()
