@@ -70,14 +70,14 @@ Full commands live in [aws-deployment-guide.md](aws-deployment-guide.md):
 1. ~~**Logout redirects to `0.0.0.0:3001`:**~~ *(Fixed locally in Phase 15A.1 — pending PR/deploy.)* Logout now resolves redirects via shared `getPublicOrigin()` rejecting wildcard bind hosts (`0.0.0.0:3001`) and attaches Supabase cookie deletions onto the `303` response.
 2. ~~**Logout landing destination:**~~ *(Fixed locally in Phase 15A.1 — pending PR/deploy.)* Logout posts via `fetch`, clears React Query cache, history, `sessionStorage`, and `localStorage`, and immediately navigates to `/` without manual refresh.
 3. ~~**Forgot password flow missing:**~~ *(Hardened locally in Phase 15A.1 — pending PR/deploy & live Supabase email test.)* Added explicit `?error=recovery_expired` redirect/alert handling, trimmed email input, confirm-password validation, and `same_password` / expired-session error states.
-4. **Workspace follow-up chart persistence:** Previous charts disappear or are replaced during follow-up queries instead of remaining visible in thread history.
+4. ~~**Workspace follow-up chart persistence:**~~ *(Fixed locally in Phase 15A.2 — pending PR/deploy.)* Each conversation turn now renders and preserves its own `<QueryResults>`, KPIs, table, chart, and per-turn actions instead of sharing a single `latestWithResult` slot.
 5. **Top-N ascending reorder bug:** Reordering the previous "top 5" results ascending incorrectly returns the bottom 5 instead of sorting the top 5 subset ascending.
-6. **Stale KPI during clarification:** The previous query's KPI remains visible while a clarification prompt is active.
+6. ~~**Stale KPI during clarification:**~~ *(Fixed locally in Phase 15A.2 — pending PR/deploy.)* Results and KPIs render strictly inside their owning `completed` turn; clarification turns (`result: null`) never display or inherit results from an earlier turn.
 7. **Over-eager clarification on explicit return rates:** Explicitly defined return-rate queries still occasionally trigger unnecessary clarification prompts.
 8. **Analytical question text in Caddy URL logs:** Query strings/URL paths or access-log fields should be reviewed and sanitized so analytical question text does not appear in Caddy JSON access logs.
 
 ### UX Improvements
-9. **Workspace chronological ordering:** New questions and active execution indicators must appear **below** previous results (chronological conversation flow).
+9. ~~**Workspace chronological ordering:**~~ *(Fixed locally in Phase 15A.2 — pending PR/deploy.)* Pending user questions, loading indicators, errors, clarifications, and new answers now render strictly below previous completed turns (including their charts, tables, and action bars).
 10. ~~**Existing-account signup messaging:**~~ *(Fixed locally in Phase 15A.1 — pending PR/deploy.)* Replaced misleading confirmation copy with enumeration-safe guidance pointing existing users to sign in or Forgot password.
 11. **Direct dashboard assignment in Save Chart:** Save Chart should allow selecting an existing dashboard or creating a new dashboard directly inside the save flow.
 12. **Per-widget dashboard refresh:** Dashboard charts need individual execution/refresh controls in addition to refreshing the entire dashboard.

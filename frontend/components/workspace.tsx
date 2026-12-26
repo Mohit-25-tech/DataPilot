@@ -283,7 +283,7 @@ export function Workspace() {
   const { history, add, conversationId, resetConversation } = useHistory()
   const { activeConnectionId } = useActiveConnection()
   const [question, setQuestion] = useState('')
-  const [forcedChart, setForcedChart] = useState<'kpi' | 'bar' | 'line' | 'pie' | 'scatter' | 'table' | null>(null)
+  const [chartOverrides, setChartOverrides] = useState<Record<string, 'kpi' | 'bar' | 'line' | 'pie' | 'scatter' | 'table'>>({})
   const [error, setError] = useState<{ title: string; message: string; retryable: boolean } | null>(null)
   const [cancelledNote, setCancelledNote] = useState(false)
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
@@ -291,12 +291,14 @@ export function Workspace() {
   const [requestConnections, setRequestConnections] = useState<Record<string, string>>({})
   const [panelOpen, setPanelOpen] = useState(true)
   const [mobileDetailsOpen, setMobileDetailsOpen] = useState(false)
-  const [saveNotice, setSaveNotice] = useState('')
+  const [savedNotices, setSavedNotices] = useState<Record<string, string>>({})
   const [chartDialogOpen, setChartDialogOpen] = useState(false)
+  const [chartTarget, setChartTarget] = useState<AgentResponse | null>(null)
   const [chartTitle, setChartTitle] = useState('')
   const [chartType, setChartType] = useState<SavedChartType>('bar')
   const abortRef = useRef<AbortController | null>(null)
   const inFlightRef = useRef(false)
+  const prevConnectionRef = useRef(activeConnectionId)
 
   const tablesQuery = useQuery({
     queryKey: ['tables', activeConnectionId],
@@ -322,13 +324,37 @@ export function Workspace() {
     return () => window.clearTimeout(id)
   }, [])
 
+  useEffect(() => {
+    if (prevConnectionRef.current === activeConnectionId) return
+    prevConnectionRef.current = activeConnectionId
+    abortRef.current?.abort()
+    inFlightRef.current = false
+    const id = window.setTimeout(() => {
+      setChartOverrides({})
+      setRequestConnections({})
+      setSavedNotices({})
+      setError(null)
+      setCancelledNote(false)
+      setLastQuestion('')
+      setChartTarget(null)
+      setChartDialogOpen(false)
+      setChartTitle('')
+    }, 0)
+    return () => window.clearTimeout(id)
+  }, [activeConnectionId])
+
   const mutation = useMutation({
     mutationFn: ({ text, connectionId, sessionId, signal }: { text: string; connectionId: string; sessionId: string; signal: AbortSignal }) =>
       api.ask(text, signal, connectionId, sessionId),
     onSuccess: (response, variables) => {
+      if (variables.connectionId !== prevConnectionRef.current) return
       setRequestConnections(prev => ({ ...prev, [response.request_id]: variables.connectionId }))
       if (response.context?.turn_type === 'reset') {
-        setForcedChart(null)
+        setChartOverrides({})
+        setSavedNotices({})
+        setChartTarget(null)
+        setChartDialogOpen(false)
+        setRequestConnections({})
         resetConversation()
         toast.success('Started a new conversation')
         return
@@ -337,17 +363,18 @@ export function Workspace() {
         const mapped = response.context.requested_chart_type === 'horizontal_bar'
           ? 'bar'
           : response.context.requested_chart_type
-        setForcedChart(mapped)
-      } else if (response.result) {
-        setForcedChart(null)
+        const target = history.find(item => item.result != null)
+        if (target) {
+          setChartOverrides(prev => ({ ...prev, [target.request_id]: mapped }))
+        }
       }
       add(response)
       setError(null)
       setCancelledNote(false)
-      setSaveNotice('')
       void queryClient.invalidateQueries({ queryKey: ['workspace-history'] })
     },
     onError: (err, variables) => {
+      if (variables.connectionId !== prevConnectionRef.current) return
       if (err instanceof DOMException && err.name === 'AbortError') {
         setCancelledNote(true)
         return
@@ -373,15 +400,17 @@ export function Workspace() {
   }, [mutation.isPending])
 
   const saveQueryMutation = useMutation({
-    mutationFn: (item: AgentResponse) =>
-      api.createSavedQuery({
-        title: item.question.slice(0, 80),
-        question: item.question,
+    mutationFn: (item: AgentResponse) => {
+      const resolvedQuestion = item.context?.resolved_question || item.question
+      return api.createSavedQuery({
+        title: resolvedQuestion.slice(0, 80),
+        question: resolvedQuestion,
         sql_text: item.status === 'completed' ? item.sql : null,
         connection_id: requestConnections[item.request_id] || activeConnectionId,
-      }),
-    onSuccess: () => {
-      setSaveNotice('Saved to your Saved Queries library.')
+      })
+    },
+    onSuccess: (_saved, item) => {
+      setSavedNotices(prev => ({ ...prev, [item.request_id]: 'Saved to your Saved Queries library.' }))
       toast.success('Query saved to library')
       void queryClient.invalidateQueries({ queryKey: ['saved-queries'] })
     },
@@ -411,10 +440,11 @@ export function Workspace() {
           : {}),
       })
     },
-    onSuccess: () => {
+    onSuccess: (_viz, item) => {
       setChartDialogOpen(false)
+      setChartTarget(null)
       setChartTitle('')
-      setSaveNotice('Visualization saved. Add it to any personal dashboard.')
+      setSavedNotices(prev => ({ ...prev, [item.request_id]: 'Visualization saved. Add it to any personal dashboard.' }))
       toast.success('Visualization saved')
       void queryClient.invalidateQueries({ queryKey: ['saved-queries'] })
       void queryClient.invalidateQueries({ queryKey: ['visualizations'] })
@@ -433,11 +463,18 @@ export function Workspace() {
 
   function handleNewConversation() {
     const oldSession = conversationId
-    setForcedChart(null)
+    abortRef.current?.abort()
+    inFlightRef.current = false
+    setChartOverrides({})
+    setRequestConnections({})
     setError(null)
     setCancelledNote(false)
-    setSaveNotice('')
+    setSavedNotices({})
+    setLastQuestion('')
     setQuestion('')
+    setChartTarget(null)
+    setChartDialogOpen(false)
+    setChartTitle('')
     resetConversation()
     void api.resetConversation(oldSession, activeConnectionId).catch(() => undefined)
   }
@@ -682,15 +719,95 @@ export function Workspace() {
                       </p>
                     )}
                   </div>
+
+                  {/* Per-turn query results kept inside their original turn (never replaced or inherited by clarifications) */}
+                  {item.status === 'completed' && item.result && (
+                    <div className="space-y-2">
+                      {error && latestWithResult?.request_id === item.request_id && (
+                        <p className="text-[11px] font-medium text-muted-foreground">
+                          Showing results from the previous completed query: “{item.question}”
+                        </p>
+                      )}
+                      <QueryResults
+                        key={`${item.request_id}-${chartOverrides[item.request_id] || 'auto'}`}
+                        response={item}
+                        preferredChart={preferredChart}
+                        forcedChart={chartOverrides[item.request_id] || null}
+                      />
+                    </div>
+                  )}
+
+                  {/* Per-turn actions bound strictly to this turn's own query/results */}
+                  {item.status === 'completed' && item.result && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {error && latestWithResult?.request_id === item.request_id && (
+                        <span className="text-[11px] text-muted-foreground">
+                          Previous query actions:
+                        </span>
+                      )}
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={saveQueryMutation.isPending && saveQueryMutation.variables?.request_id === item.request_id}
+                        onClick={() => {
+                          setSavedNotices(prev => {
+                            const next = { ...prev }
+                            delete next[item.request_id]
+                            return next
+                          })
+                          saveQueryMutation.mutate(item)
+                        }}
+                      >
+                        <BookmarkPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                        {saveQueryMutation.isPending && saveQueryMutation.variables?.request_id === item.request_id ? 'Saving…' : 'Save query'}
+                      </Button>
+                      {item.sql && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            const resolvedQuestion = item.context?.resolved_question || item.question
+                            setChartTarget(item)
+                            setChartTitle(resolvedQuestion.slice(0, 80))
+                            setChartType(toSavedChartType(chartOverrides[item.request_id] || item.analysis?.recommended_chart.type))
+                            setChartDialogOpen(true)
+                          }}
+                        >
+                          <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
+                          Save visualization
+                        </Button>
+                      )}
+                      <Button size="sm" variant="ghost" asChild>
+                        <Link href={`/app/inspector?req=${encodeURIComponent(item.request_id)}`}>
+                          Inspect trace
+                          <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
+                        </Link>
+                      </Button>
+                      {savedNotices[item.request_id] && (
+                        <span role="status" className="text-xs text-success">
+                          {savedNotices[item.request_id]}
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </article>
               ))}
 
             {mutation.isPending && (
-              <div className="flex items-center gap-3 rounded-lg border border-border bg-card px-4 py-3.5 text-xs text-muted-foreground">
-                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" aria-hidden="true" />
-                <span className="tabular-nums">
-                  Waiting for the agent response{elapsedSeconds > 0 ? ` (${elapsedSeconds}s)` : '…'}
-                </span>
+              <div className="space-y-3" data-testid="pending-turn">
+                {lastQuestion && (
+                  <div className="flex justify-end">
+                    <div className="max-w-[90%] rounded-lg border border-border bg-surface-2 px-3.5 py-2 text-sm text-foreground">
+                      {lastQuestion}
+                    </div>
+                  </div>
+                )}
+                <div className="flex items-center gap-3 rounded-lg border border-border bg-card px-4 py-3.5 text-xs text-muted-foreground">
+                  <Loader2 className="h-4 w-4 shrink-0 animate-spin text-primary" aria-hidden="true" />
+                  <span className="tabular-nums">
+                    Waiting for the agent response{elapsedSeconds > 0 ? ` (${elapsedSeconds}s)` : '…'}
+                  </span>
+                </div>
               </div>
             )}
 
@@ -708,70 +825,6 @@ export function Workspace() {
               />
             )}
           </div>
-
-          {latestWithResult?.result && (
-            <div className="space-y-2">
-              {error && (
-                <p className="text-[11px] font-medium text-muted-foreground">
-                  Showing results from the previous completed query: “{latestWithResult.question}”
-                </p>
-              )}
-              <QueryResults
-                key={`${latestWithResult.request_id}-${forcedChart || 'auto'}`}
-                response={latestWithResult}
-                preferredChart={preferredChart}
-                forcedChart={forcedChart}
-              />
-            </div>
-          )}
-
-          {latest && latest.status === 'completed' && (
-            <div className="flex flex-wrap items-center gap-2">
-              {error && (
-                <span className="text-[11px] text-muted-foreground">
-                  Previous query actions:
-                </span>
-              )}
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={saveQueryMutation.isPending}
-                onClick={() => {
-                  setSaveNotice('')
-                  saveQueryMutation.mutate(latest)
-                }}
-              >
-                <BookmarkPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                {saveQueryMutation.isPending ? 'Saving…' : 'Save query'}
-              </Button>
-              {latest.sql && latest.result && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    const resolvedQuestion = latest.context?.resolved_question || latest.question
-                    setChartTitle(resolvedQuestion.slice(0, 80))
-                    setChartType(toSavedChartType(latest.analysis?.recommended_chart.type))
-                    setChartDialogOpen(true)
-                  }}
-                >
-                  <BarChart3 className="h-3.5 w-3.5" aria-hidden="true" />
-                  Save visualization
-                </Button>
-              )}
-              <Button size="sm" variant="ghost" asChild>
-                <Link href={`/app/inspector?req=${encodeURIComponent(latest.request_id)}`}>
-                  Inspect trace
-                  <ArrowUpRight className="h-3.5 w-3.5" aria-hidden="true" />
-                </Link>
-              </Button>
-              {saveNotice && (
-                <span role="status" className="text-xs text-success">
-                  {saveNotice}
-                </span>
-              )}
-            </div>
-          )}
 
           {/* Query Composer (normal flow below results/actions so it never overlaps charts or buttons on any viewport) */}
           <div className="pt-1">
@@ -907,8 +960,8 @@ export function Workspace() {
               Cancel
             </Button>
             <Button
-              disabled={!latest || !chartTitle.trim() || saveChartMutation.isPending}
-              onClick={() => latest && saveChartMutation.mutate(latest)}
+              disabled={!chartTarget || !chartTitle.trim() || saveChartMutation.isPending}
+              onClick={() => chartTarget && saveChartMutation.mutate(chartTarget)}
             >
               {saveChartMutation.isPending ? 'Saving…' : 'Save visualization'}
             </Button>
