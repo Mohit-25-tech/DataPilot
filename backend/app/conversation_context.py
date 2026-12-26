@@ -14,6 +14,9 @@ from dataclasses import dataclass, field
 from typing import Literal
 from uuid import UUID
 
+import sqlglot
+from sqlglot import exp
+
 from app.core.config import settings
 
 TurnType = Literal[
@@ -102,6 +105,39 @@ _WRITE_LEAD_RE = re.compile(
     re.I,
 )
 _UNRELATED_RE = re.compile(r"\b(weather|tomorrow|joke|poem|recipe|stock price)\b", re.I)
+
+_REORDER_DISALLOWED_RE = re.compile(
+    r"\b(?:top\s+\d+|bottom\s+\d+|first\s+\d+|last\s+\d+|limit\s+(?:to\s+)?\d+|"
+    r"lowest\s+\d+|highest\s+\d+|worst\s+\d+|best\s+\d+|smallest\s+\d+|largest\s+\d+|"
+    r"remove\s+the\s+limit|no\s+limit|all\s+rows|without\s+a?\s*limit|"
+    r"exclude|excluding|include|including|filter|where|without|"
+    r"break|group|split|compare|versus|vs\.?|"
+    r"last\s+month|this\s+month|previous\s+month|last\s+year|this\s+year|"
+    r"previous\s+year|last\s+quarter|this\s+quarter|previous\s+quarter|"
+    r"in\s+20\d\d|for\s+20\d\d|ytd|instead|also)\b",
+    re.I,
+)
+_REORDER_ASC_RE = re.compile(
+    r"\b(?:ascending|asc|lowest\s+first|smallest\s+first|"
+    r"from\s+(?:lowest|smallest)\s+to\s+(?:highest|largest))\b",
+    re.I,
+)
+_REORDER_DESC_RE = re.compile(
+    r"\b(?:descending|desc|highest\s+first|largest\s+first|"
+    r"from\s+(?:highest|largest)\s+to\s+(?:lowest|smallest))\b",
+    re.I,
+)
+_REORDER_REVERSE_RE = re.compile(
+    r"\b(?:reverse|flip|invert)\s+(?:the\s+|that\s+|this\s+|its\s+)?(?:sort\s+)?"
+    r"(?:order|sorting|it|them|results?)\b",
+    re.I,
+)
+_REORDER_BY_COL_RE = re.compile(
+    r"\b(?:sort|order)\s+(?:(?:it|them|that|those|these|the\s+results?|results?)\s+)?"
+    r"by\s+(?!(?:ascending|asc|descending|desc)\b)[a-z_]",
+    re.I,
+)
+_DP_RANKED_ALIAS = "_dp_ranked"
 
 # Slot classifiers for deterministic consolidation (latest supersedes conflicting slot).
 _LIMIT_SLOT_RE = re.compile(
@@ -216,7 +252,237 @@ def is_metric_refinement(question: str) -> bool:
     return bool(_METRIC_REFINEMENT_RE.match(cleaned))
 
 
+def detect_reorder_request(
+    question: str,
+) -> Literal["asc", "desc", "reverse"] | None:
+    """Detect pure sort-direction reordering of the previous result set.
+
+    Returns None when the prompt changes limits, filters, grouping, sort column,
+    or asks for a different ranked subset (e.g. 'bottom 5').
+    """
+    text = question.strip()
+    if not text or len(text) > 120:
+        return None
+    if _WRITE_LEAD_RE.search(text) or _UNRELATED_RE.search(text):
+        return None
+    if _REORDER_DISALLOWED_RE.search(text) or _REORDER_BY_COL_RE.search(text):
+        return None
+    if detect_presentation_request(text) is not None:
+        return None
+    has_asc = bool(_REORDER_ASC_RE.search(text))
+    has_desc = bool(_REORDER_DESC_RE.search(text))
+    if has_asc and has_desc:
+        return None
+    if has_asc:
+        return "asc"
+    if has_desc:
+        return "desc"
+    if _REORDER_REVERSE_RE.search(text):
+        return "reverse"
+    return None
+
+
+def _projection_output_name(expr: exp.Expression) -> str | None:
+    if isinstance(expr, exp.Star):
+        return None
+    if isinstance(expr, exp.Alias):
+        return expr.alias or None
+    if isinstance(expr, exp.Column) and expr.name:
+        return expr.name
+    return None
+
+
+def _needs_quoting(name: str) -> bool:
+    return not bool(re.match(r"^[a-z_][a-z0-9_]*$", name))
+
+
+def _ident(name: str) -> exp.Identifier:
+    return exp.to_identifier(name, quoted=_needs_quoting(name))
+
+
+def _unwrap_ranked_query(
+    tree: exp.Select,
+) -> tuple[exp.Select, exp.Order | None]:
+    """Unwrap our own outer reorder wrapper so consecutive reorders never nest."""
+    with_clause = tree.args.get("with_")
+    outer_order = tree.args.get("order")
+    if (
+        tree.args.get("where") is not None
+        or tree.args.get("group") is not None
+        or tree.args.get("having") is not None
+        or tree.args.get("limit") is not None
+        or tree.args.get("offset") is not None
+        or tree.args.get("joins")
+    ):
+        return tree, None
+
+    # Case 1: SELECT ... FROM (<inner>) AS _dp_ranked ORDER BY ...
+    from_clause = tree.args.get("from")
+    if from_clause is not None and isinstance(from_clause.this, exp.Subquery):
+        sub = from_clause.this
+        if (
+            (sub.alias or "").casefold() == _DP_RANKED_ALIAS
+            and isinstance(sub.this, exp.Select)
+            and with_clause is None
+        ):
+            return sub.this.copy(), outer_order.copy() if outer_order else None
+
+    # Case 2: WITH ..., _dp_ranked AS (<inner>) SELECT ... FROM _dp_ranked ORDER BY ...
+    if (
+        with_clause is not None
+        and from_clause is not None
+        and isinstance(from_clause.this, exp.Table)
+        and (from_clause.this.name or "").casefold() == _DP_RANKED_ALIAS
+    ):
+        ctes = list(with_clause.expressions)
+        if ctes and (ctes[-1].alias or "").casefold() == _DP_RANKED_ALIAS:
+            last_cte_body = ctes[-1].this
+            if isinstance(last_cte_body, exp.Select):
+                inner = last_cte_body.copy()
+                prior_ctes = [c.copy() for c in ctes[:-1]]
+                if prior_ctes:
+                    inner.set("with_", exp.With(expressions=prior_ctes))
+                return inner, outer_order.copy() if outer_order else None
+
+    return tree, None
+
+
+def _map_order_to_output_cols(
+    order: exp.Order,
+    inner: exp.Select,
+    out_cols: list[str],
+    read_dialect: str,
+) -> list[tuple[str, bool]] | None:
+    by_lower = {name.casefold(): name for name in out_cols}
+    expr_sql_map: dict[str, str] = {}
+    for proj, name in zip(inner.expressions, out_cols, strict=True):
+        raw_expr = proj.this if isinstance(proj, exp.Alias) else proj
+        expr_sql_map[raw_expr.sql(dialect=read_dialect).casefold()] = name
+
+    mapped: list[tuple[str, bool]] = []
+    for item in order.expressions:
+        if not isinstance(item, exp.Ordered):
+            return None
+        is_desc = bool(item.args.get("desc"))
+        target = item.this
+        col_name: str | None = None
+        if isinstance(target, exp.Literal) and target.is_int:
+            idx = int(target.this) - 1
+            if 0 <= idx < len(out_cols):
+                col_name = out_cols[idx]
+        elif isinstance(target, exp.Column) and target.name:
+            col_name = by_lower.get(target.name.casefold())
+            if col_name is None:
+                col_name = expr_sql_map.get(target.sql(dialect=read_dialect).casefold())
+        else:
+            col_name = expr_sql_map.get(target.sql(dialect=read_dialect).casefold())
+        if col_name is None:
+            return None
+        mapped.append((col_name, is_desc))
+    return mapped or None
+
+
+def rewrite_sql_order(
+    prior_sql: str,
+    direction: Literal["asc", "desc", "reverse"],
+    *,
+    dialect: str = "sqlite",
+) -> str | None:
+    """Deterministically reorder a validated SELECT query while preserving top-N.
+
+    If the prior query has LIMIT/OFFSET, it stays in a subquery/CTE so the exact
+    same ranked subset is preserved and only the outer display order changes.
+    """
+    if not prior_sql or not prior_sql.strip():
+        return None
+    read_dialect = "postgres" if dialect == "postgresql" else "sqlite"
+    try:
+        parsed = sqlglot.parse_one(prior_sql, read=read_dialect)
+    except sqlglot.errors.SqlglotError:
+        return None
+    if not isinstance(parsed, exp.Select):
+        return None
+
+    inner, outer_order = _unwrap_ranked_query(parsed)
+    current_order = outer_order or inner.args.get("order")
+    if current_order is None or not current_order.expressions:
+        return None
+
+    has_limit = (
+        inner.args.get("limit") is not None or inner.args.get("offset") is not None
+    )
+
+    if not has_limit:
+        updated = inner.copy()
+        new_order = current_order.copy()
+        for idx, item in enumerate(new_order.expressions):
+            if not isinstance(item, exp.Ordered):
+                return None
+            if direction == "reverse":
+                item.set("desc", not bool(item.args.get("desc")))
+            elif idx == 0:
+                item.set("desc", direction == "desc")
+        updated.set("order", new_order)
+        return updated.sql(dialect=read_dialect)
+
+    out_cols: list[str] = []
+    seen: set[str] = set()
+    for proj in inner.expressions:
+        name = _projection_output_name(proj)
+        if not name or name.casefold() in seen:
+            return None
+        seen.add(name.casefold())
+        out_cols.append(name)
+
+    mapped_order = _map_order_to_output_cols(
+        current_order, inner, out_cols, read_dialect
+    )
+    if mapped_order is None:
+        return None
+
+    outer_ordered_exprs: list[exp.Ordered] = []
+    for idx, (col_name, was_desc) in enumerate(mapped_order):
+        if direction == "reverse":
+            new_desc = not was_desc
+        elif idx == 0:
+            new_desc = direction == "desc"
+        else:
+            new_desc = was_desc
+        outer_ordered_exprs.append(
+            exp.Ordered(this=exp.Column(this=_ident(col_name)), desc=new_desc)
+        )
+
+    outer_projections = [exp.Column(this=_ident(name)) for name in out_cols]
+    inner_copy = inner.copy()
+    existing_with = inner_copy.args.pop("with_", None)
+
+    if existing_with is not None:
+        ranked_cte = exp.CTE(
+            this=inner_copy,
+            alias=exp.TableAlias(this=exp.to_identifier(_DP_RANKED_ALIAS)),
+        )
+        new_with = exp.With(
+            expressions=[*(c.copy() for c in existing_with.expressions), ranked_cte]
+        )
+        outer = exp.Select(expressions=outer_projections).from_(
+            exp.Table(this=exp.to_identifier(_DP_RANKED_ALIAS))
+        )
+        outer.set("with_", new_with)
+        outer.set("order", exp.Order(expressions=outer_ordered_exprs))
+        return outer.sql(dialect=read_dialect)
+
+    subquery = exp.Subquery(
+        this=inner_copy,
+        alias=exp.TableAlias(this=exp.to_identifier(_DP_RANKED_ALIAS)),
+    )
+    outer = exp.Select(expressions=outer_projections).from_(subquery)
+    outer.set("order", exp.Order(expressions=outer_ordered_exprs))
+    return outer.sql(dialect=read_dialect)
+
+
 def is_contextual_followup(question: str) -> bool:
+    if detect_reorder_request(question) is not None:
+        return True
     if _FOLLOWUP_LEAD_RE.match(question):
         return True
     if _ANAPHORA_RE.search(question):
@@ -385,6 +651,7 @@ class TurnResolution:
     turn_count: int = 0
     base_question: str = ""
     refinements: tuple[tuple[str, str], ...] = ()
+    reorder_direction: Literal["asc", "desc", "reverse"] | None = None
 
 
 def _is_compatible(
@@ -774,6 +1041,7 @@ def resolve_turn(
             turn_count=turn_count,
             base_question=base,
             refinements=merged,
+            reorder_direction=detect_reorder_request(cleaned),
         )
 
     return TurnResolution(

@@ -39,6 +39,7 @@ from app.conversation_context import (
     ConversationTurn,
     conversation_store,
     resolve_turn,
+    rewrite_sql_order,
     sanitize_session_id,
 )
 from app.core.config import settings
@@ -88,15 +89,30 @@ _AMBIGUOUS_RATE = re.compile(
     r"\s+rate\b|\bmargin\b",
     re.I,
 )
+_RATE_UNIT_NOUN = (
+    r"(?:orders?|items?|quantit(?:y|ies)|units?|revenues?|sales|amounts?|values?|"
+    r"refunds?|counts?|rows?|dollars?|monetary|line[- ]?items?|users?|customers?|"
+    r"sessions?|tickets?|events?|transactions?|requests?|invoices?|subscriptions?|"
+    r"accounts?|payments?|records?)"
+)
 _EXPLICIT_RATE_BASIS = re.compile(
-    r"\b(?:order[- ]?(?:based|level|item)|item[- ]?(?:based|level)|"
-    r"quantity[- ]?(?:based|level)|unit[- ]?(?:based|level)|"
-    r"revenue[- ]?(?:based|level)|amount[- ]?(?:based|level)|"
-    r"value[- ]?(?:based|level)|refund[- ]?(?:based|level)|"
-    r"count[- ]?(?:based|level)|monetary|dollar|line[- ]?item|"
-    r"percentage\s+of\s+\w+|percent\s+of\s+\w+|divided\s+by|"
-    r"per\s+(?:order|item|unit|customer|dollar|invoice|row)|"
-    r"by\s+(?:order|item|unit|quantity|revenue|amount|value|count))\b",
+    rf"\b(?:{_RATE_UNIT_NOUN}[- ]?(?:based|level|wise)|"
+    rf"line[- ]?item|"
+    rf"(?:based\s+on|using|calculated\s+(?:from|using|by)|"
+    rf"computed\s+(?:from|using|by)|measured\s+(?:by|in|using|from)|"
+    rf"in\s+terms\s+of|out\s+of|relative\s+to|"
+    rf"as\s+(?:a\s+)?(?:percentage|percent|proportion|share|fraction|ratio)\s+of)"
+    rf"\s+(?:the\s+)?(?:(?:total|distinct|unique|number|count|sum|amount|value|"
+    rf"volume|share|proportion|all|net|gross|active|eligible|returned|refunded|"
+    rf"cancelled|canceled|completed|failed|converted|churned|won|lost)"
+    rf"\s+(?:of\s+)?)*{_RATE_UNIT_NOUN}|"
+    rf"(?:percentage|percent|proportion|fraction|share)\s+of\s+\w+|"
+    rf"divided\s+by|"
+    rf"defined\s+as|"
+    rf"per\s+{_RATE_UNIT_NOUN}|"
+    rf"by\s+(?:order|item|unit|quantity|revenue|amount|value|count|refund)"
+    rf"(?!\s+(?:status|date|month|year|quarter|week|day|type|category|region|"
+    rf"country|city|name|id|method|channel)\b))\b",
     re.I,
 )
 _UNRELATED = re.compile(r"\b(weather|tomorrow|joke|poem|recipe|stock price)\b", re.I)
@@ -158,6 +174,7 @@ class AgentState(TypedDict, total=False):
     requested_chart_type: str | None
     base_question: str
     refinements: tuple[tuple[str, str], ...]
+    reorder_direction: str | None
 
 
 def _new_model() -> LLMRouter:
@@ -445,6 +462,22 @@ class AgentService:
         elif _UNRELATED.search(question):
             state["cache_status"] = "not_applicable"
             decision = IntentDecision(intent="unsupported_question")
+        elif state.get("reorder_direction") and state.get("prior_sql"):
+            reordered = rewrite_sql_order(
+                state["prior_sql"],
+                state["reorder_direction"],  # type: ignore[arg-type]
+                dialect=self._dialect,
+            )
+            if reordered is not None:
+                state["intent"] = "analytical_query"
+                state["generated_sql"] = reordered
+                state["attempted_sql"] = (reordered,)
+                state["cache_status"] = "not_applicable"
+                state["cache_type"] = None
+                state["skipped_llm_calls"] = 2
+                state["route"] = "validate"
+                return
+            decision = IntentDecision(intent="analytical_query")
         elif (
             turn_type != "clarification_response"
             and _AMBIGUOUS_RATE.search(question)
@@ -1181,6 +1214,7 @@ class AgentService:
             "original_question": request.question,
             "base_question": resolution.base_question or request.question,
             "refinements": resolution.refinements,
+            "reorder_direction": resolution.reorder_direction,
             "session_id": effective_session,
             "turn_type": resolution.turn_type,
             "context_used": resolution.context_used,
