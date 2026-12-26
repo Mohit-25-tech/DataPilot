@@ -170,6 +170,10 @@ jobs:
           )
           PY
 
+          docker run --rm \
+            -v /tmp/Caddyfile.logtest:/etc/caddy/Caddyfile:ro \
+            caddy:2.9-alpine caddy validate --config /etc/caddy/Caddyfile
+
           docker run -d --name dp-ci-caddy-logtest \
             -p 127.0.0.1:8088:8088 \
             -v /tmp/Caddyfile.logtest:/etc/caddy/Caddyfile:ro \
@@ -185,6 +189,7 @@ jobs:
           sleep 1
           LOGS=$(docker logs dp-ci-caddy-logtest 2>&1)
           echo "$LOGS" | grep -q '"/app/workspace"'
+          echo "$LOGS" | grep -q '"status":200'
           for secret in SECRET_AUTH_TOKEN SECRET_COOKIE_VALUE SECRET_PROXY_AUTH SECRET_API_KEY SECRET_REFERER_Q SECRET_QUERY_TEXT SECRET_URL_TOKEN; do
             if echo "$LOGS" | grep -q "$secret"; then
               echo "Sensitive value leaked in Caddy log: $secret" >&2
