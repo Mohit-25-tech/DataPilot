@@ -299,6 +299,7 @@ export function Workspace() {
   const abortRef = useRef<AbortController | null>(null)
   const inFlightRef = useRef(false)
   const prevConnectionRef = useRef(activeConnectionId)
+  const requestEpochRef = useRef(0)
 
   const tablesQuery = useQuery({
     queryKey: ['tables', activeConnectionId],
@@ -327,6 +328,7 @@ export function Workspace() {
   useEffect(() => {
     if (prevConnectionRef.current === activeConnectionId) return
     prevConnectionRef.current = activeConnectionId
+    requestEpochRef.current += 1
     abortRef.current?.abort()
     inFlightRef.current = false
     const id = window.setTimeout(() => {
@@ -344,12 +346,19 @@ export function Workspace() {
   }, [activeConnectionId])
 
   const mutation = useMutation({
-    mutationFn: ({ text, connectionId, sessionId, signal }: { text: string; connectionId: string; sessionId: string; signal: AbortSignal }) =>
+    mutationFn: ({ text, connectionId, sessionId, signal }: { text: string; connectionId: string; sessionId: string; epoch: number; signal: AbortSignal }) =>
       api.ask(text, signal, connectionId, sessionId),
     onSuccess: (response, variables) => {
-      if (variables.connectionId !== prevConnectionRef.current) return
+      if (
+        variables.signal.aborted ||
+        variables.epoch !== requestEpochRef.current ||
+        variables.connectionId !== prevConnectionRef.current
+      ) {
+        return
+      }
       setRequestConnections(prev => ({ ...prev, [response.request_id]: variables.connectionId }))
       if (response.context?.turn_type === 'reset') {
+        requestEpochRef.current += 1
         setChartOverrides({})
         setSavedNotices({})
         setChartTarget(null)
@@ -374,7 +383,12 @@ export function Workspace() {
       void queryClient.invalidateQueries({ queryKey: ['workspace-history'] })
     },
     onError: (err, variables) => {
-      if (variables.connectionId !== prevConnectionRef.current) return
+      if (
+        variables.epoch !== requestEpochRef.current ||
+        variables.connectionId !== prevConnectionRef.current
+      ) {
+        return
+      }
       if (err instanceof DOMException && err.name === 'AbortError') {
         setCancelledNote(true)
         return
@@ -383,8 +397,10 @@ export function Workspace() {
       if (!copy.retryable) setQuestion(variables.text)
       setError(copy)
     },
-    onSettled: () => {
-      inFlightRef.current = false
+    onSettled: (_data, _err, variables) => {
+      if (variables.epoch === requestEpochRef.current) {
+        inFlightRef.current = false
+      }
     },
   })
 
@@ -463,6 +479,7 @@ export function Workspace() {
 
   function handleNewConversation() {
     const oldSession = conversationId
+    requestEpochRef.current += 1
     abortRef.current?.abort()
     inFlightRef.current = false
     setChartOverrides({})
@@ -490,7 +507,13 @@ export function Workspace() {
     setQuestion('')
     setError(null)
     setCancelledNote(false)
-    mutation.mutate({ text: normalized, connectionId: activeConnectionId, sessionId: conversationId, signal: controller.signal })
+    mutation.mutate({
+      text: normalized,
+      connectionId: activeConnectionId,
+      sessionId: conversationId,
+      epoch: requestEpochRef.current,
+      signal: controller.signal,
+    })
   }
 
   function submit(event: FormEvent) {

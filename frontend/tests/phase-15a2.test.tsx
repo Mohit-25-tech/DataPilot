@@ -195,18 +195,23 @@ const TURN_4_RESOLVED: AgentResponse = {
 }
 
 function renderWorkspace() {
-  function SwitchConnectionButton() {
+  function SwitchConnectionButtons() {
     const { setActiveConnectionId } = useActiveConnection()
     return (
-      <button type="button" onClick={() => setActiveConnectionId('pg-2')}>
-        Switch to PG
-      </button>
+      <>
+        <button type="button" onClick={() => setActiveConnectionId('pg-2')}>
+          Switch to PG
+        </button>
+        <button type="button" onClick={() => setActiveConnectionId('demo')}>
+          Switch to Demo
+        </button>
+      </>
     )
   }
 
   return render(
     <Providers>
-      <SwitchConnectionButton />
+      <SwitchConnectionButtons />
       <Workspace />
     </Providers>,
   )
@@ -417,13 +422,125 @@ describe('Phase 15A.2 Conversation UI & Chart Persistence', () => {
     expect(within(turn2Article).queryByText(/Saved to your Saved Queries library/i)).not.toBeInTheDocument()
 
     // Save visualization from Turn 1 (even though Turn 2 is latest)
+    mocks.createSavedQuery.mockClear()
     await user.click(within(turn1Article).getByRole('button', { name: 'Save visualization' }))
     const dialog = await screen.findByRole('dialog')
     await user.click(within(dialog).getByRole('button', { name: 'Save visualization' }))
+    await waitFor(() => expect(mocks.createSavedQuery).toHaveBeenCalledWith(expect.objectContaining({
+      title: TURN_1_CUSTOMERS.question,
+      question: TURN_1_CUSTOMERS.question,
+      sql_text: TURN_1_CUSTOMERS.sql,
+      connection_id: 'demo',
+    })))
     await waitFor(() => expect(mocks.createVisualization).toHaveBeenCalledWith(expect.objectContaining({
+      title: TURN_1_CUSTOMERS.question,
       chart_type: 'bar',
       config: { x_key: 'Country', y_key: 'customer_count' },
     })))
+    expect(within(turn2Article).queryByText(/Visualization saved/i)).not.toBeInTheDocument()
+  })
+
+  it('gives multiple rendered charts independent identifiers, controls, cardinality toggles, and no colliding DOM IDs', { timeout: 15000 }, async () => {
+    const user = userEvent.setup({ delay: null })
+    const highCardinalityTurn: AgentResponse = {
+      ...TURN_1_CUSTOMERS,
+      request_id: 'req-hc-1',
+      question: 'Show revenue by all 22 countries',
+      answer: 'USA leads across 22 countries.',
+      result: {
+        columns: ['Country', 'revenue'],
+        rows: Array.from({ length: 22 }, (_, i) => [`Country ${i + 1}`, (22 - i) * 100]),
+        returned_row_count: 22,
+        truncated: false,
+      },
+      analysis: {
+        ...TURN_1_CUSTOMERS.analysis!,
+        recommended_chart: { type: 'bar', x_key: 'Country', y_key: 'revenue', compatible_types: ['bar', 'table'] },
+      },
+    }
+
+    mocks.ask
+      .mockResolvedValueOnce(highCardinalityTurn)
+      .mockResolvedValueOnce(TURN_4_RESOLVED)
+
+    const { container } = renderWorkspace()
+    const composer = screen.getByLabelText('Ask an analytics question')
+
+    await user.type(composer, highCardinalityTurn.question)
+    await user.click(screen.getByRole('button', { name: 'Ask DataPilot' }))
+    expect(await screen.findByText(highCardinalityTurn.answer)).toBeInTheDocument()
+
+    await user.type(composer, TURN_4_RESOLVED.question)
+    await user.click(screen.getByRole('button', { name: 'Ask DataPilot' }))
+    expect(await screen.findByText(TURN_4_RESOLVED.answer)).toBeInTheDocument()
+
+    const regions = screen.getAllByRole('region', { name: 'Query results' })
+    expect(regions).toHaveLength(2)
+    expect(regions[0]).toHaveAttribute('data-request-id', 'req-hc-1')
+    expect(regions[1]).toHaveAttribute('data-request-id', 'req-turn-4')
+
+    // Ensure no duplicate HTML id attributes exist anywhere across rendered chart sections
+    const ids = Array.from(container.querySelectorAll('[data-request-id] [id]')).map(el => el.getAttribute('id'))
+    expect(new Set(ids).size).toBe(ids.length)
+
+    // Independent cardinality control and view toggle on Turn 1 do not affect Turn 2
+    await user.click(within(regions[0]).getByRole('button', { name: 'Show all 22' }))
+    expect(within(regions[0]).getByText(/Showing all 22 returned categories/i)).toBeInTheDocument()
+    expect(within(regions[1]).queryByText(/returned categories/i)).not.toBeInTheDocument()
+
+    await user.click(within(regions[0]).getByRole('button', { name: 'Table' }))
+    expect(within(regions[0]).getByRole('button', { name: 'Table' })).toHaveAttribute('aria-pressed', 'true')
+    expect(within(regions[1]).getByRole('button', { name: 'Bar' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  it('ignores delayed responses from cancelled requests and across DB switch round-trips', { timeout: 15000 }, async () => {
+    const user = userEvent.setup({ delay: null })
+    const cancelledCall = deferred<AgentResponse>()
+    const roundTripStaleCall = deferred<AgentResponse>()
+    const roundTripErrorCall = deferred<AgentResponse>()
+    mocks.ask
+      .mockImplementationOnce(() => cancelledCall.promise)
+      .mockImplementationOnce(() => roundTripStaleCall.promise)
+      .mockImplementationOnce(() => roundTripErrorCall.promise)
+
+    renderWorkspace()
+    const composer = screen.getByLabelText('Ask an analytics question')
+
+    // 1. User clicks Cancel, then the underlying promise resolves late — must NOT populate history
+    await user.type(composer, 'Cancelled question')
+    await user.click(screen.getByRole('button', { name: 'Ask DataPilot' }))
+    expect(await screen.findByTestId('pending-turn')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    cancelledCall.resolve(TURN_1_CUSTOMERS)
+
+    await waitFor(() => expect(screen.queryByTestId('pending-turn')).not.toBeInTheDocument())
+    expect(screen.queryByText(TURN_1_CUSTOMERS.answer)).not.toBeInTheDocument()
+
+    // 2. User switches DB demo -> pg-2 -> demo while old demo request is in flight — late resolve must be ignored
+    await user.type(composer, 'Stale round-trip question')
+    await user.click(screen.getByRole('button', { name: 'Ask DataPilot' }))
+    expect(await screen.findByTestId('pending-turn')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Switch to PG' }))
+    await user.click(screen.getByRole('button', { name: 'Switch to Demo' }))
+    roundTripStaleCall.resolve(TURN_2_REVENUE)
+
+    await waitFor(() => expect(screen.queryByTestId('pending-turn')).not.toBeInTheDocument())
+    expect(screen.queryByText(TURN_2_REVENUE.answer)).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+    // 3. Delayed rejection after switching DB must NOT show an error or cancellation notice
+    await user.type(composer, 'Stale failing question')
+    await user.click(screen.getByRole('button', { name: 'Ask DataPilot' }))
+    expect(await screen.findByTestId('pending-turn')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Switch to PG' }))
+    roundTripErrorCall.reject(new Error('Late upstream error'))
+
+    await waitFor(() => expect(screen.queryByTestId('pending-turn')).not.toBeInTheDocument())
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.queryByText(/Request cancelled/i)).not.toBeInTheDocument()
   })
 
   it('applies presentation_only chart switches only to the targeted latest turn with results', { timeout: 15000 }, async () => {
