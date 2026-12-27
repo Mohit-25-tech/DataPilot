@@ -29,7 +29,7 @@ DataPilot bridges that gap by combining a conversational analytics workspace wit
 ## AI Workspace Showcase
 
 ![DataPilot AI Workspace](docs/screenshots/prod/workspace.png)
-*AI Workspace with schema-aware starter questions, active database selector, guardrailed execution banner, and live execution details panel.*
+*Completed Chinook query showing natural-language summary, KPIs, key insights, `LIMIT` warning disclosure, interactive bar chart, and live execution details (`1,253 ms`, `groq` / `openai/gpt-oss-120b`, `$0.00090521` estimated cost, SQL validation approved).*
 
 ---
 
