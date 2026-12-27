@@ -89,7 +89,7 @@ All checks below were reported as passed on <https://datapilot-ai.duckdns.org> a
 | Automated unit, integration, lint, typecheck & build | **Independently verified** | Executed directly on final Phase 15F branch (`5adecef`) |
 | Production deployment workflows & runtime metrics | **User-confirmed** | ECR rerun, deploy #4, RAM/disk/swap, HTTPS availability |
 | Manual auth & 11 production regression tests | **User-confirmed** | Executed manually by maintainer on live site |
-| Current UI screenshots (post-Phase 15F) | **Pending capture** | Existing `docs/screenshots/*.png` are Phase 9 pre-redesign images |
+| Current UI screenshots (post-Phase 15F) | **Complete & integrated** | Six clean `1917×~962` production captures integrated in `README.md` under `docs/screenshots/prod/`; obsolete Phase 9 images removed |
 | Individual Langfuse generation cost & session correlation | **Not independently verified** | Requires direct visual confirmation in Langfuse UI |
 | Origin of occasional Next.js `Server Reference ID "x"` logs | **Unconfirmed** | Raw Caddy/request headers were not retained; no speculative suppression |
 

@@ -52,7 +52,7 @@ npm run test:e2e
 npm run build
 ```
 
-Playwright downloads a compatible Chromium build with `npx playwright install chromium` if necessary. Browser checks capture [overview](screenshots/overview-desktop.png), [workspace](screenshots/workspace-desktop.png), [a completed schema answer](screenshots/workspace-answer.png), [schema explorer](screenshots/explorer-desktop.png), [agent inspector](screenshots/inspector-desktop.png), [observability](screenshots/observability-desktop.png), [evaluation's unavailable state](screenshots/evaluation-desktop.png), and [mobile navigation](screenshots/mobile-navigation.png). The screenshots are local verification artifacts and show only policy-visible or aggregate data.
+Playwright downloads a compatible Chromium build with `npx playwright install chromium` if necessary. Current production UI screenshots live under `docs/screenshots/prod/` ([landing](screenshots/prod/landing.png), [workspace](screenshots/prod/workspace.png), [dashboards](screenshots/prod/dashboards.png), [connections](screenshots/prod/connections.png), [agent inspector](screenshots/prod/inspector.png), and [observability](screenshots/prod/observability.png)), showing only policy-visible, aggregate, or redacted data.
 
 Run backend regressions separately from `backend`:
 

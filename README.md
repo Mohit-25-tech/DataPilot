@@ -2,7 +2,7 @@
 
 **Guardrailed AI-powered database analytics platform** — turn natural-language questions into AST-validated, read-only SQL with interactive charts, persistent dashboards, and end-to-end observability.
 
-**Live Application:** [https://datapilot-ai.duckdns.org](https://datapilot-ai.duckdns.org)
+[**Live Application → datapilot-ai.duckdns.org**](https://datapilot-ai.duckdns.org)
 
 ![CI](https://github.com/Mohit-25-tech/DataPilot/actions/workflows/ci.yml/badge.svg)
 ![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)
@@ -11,7 +11,12 @@
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white)
 ![AWS](https://img.shields.io/badge/AWS-EC2%20%2B%20ECR-232F3E?logo=amazonwebservices&logoColor=white)
 
-> **Current release:** `865b6718f503642843da3bedb2db8224261134c8` — deployed in `ap-south-1` with automated HTTPS, Supabase Auth, Groq/Gemini routing, and Langfuse observability. See [Phase 15 closure report](docs/phase-15-closure.md).
+[Architecture](#system-architecture) · [Capabilities](#key-capabilities) · [Monitoring](#execution-transparency--monitoring) · [Security](#security-architecture) · [Quick Start](#local-development) · [Testing](#testing--quality-assurance) · [Deployment](#production-deployment)
+
+> **Current release:** `865b6718f503642843da3bedb2db8224261134c8` — live on AWS `ap-south-1` with automated HTTPS, Supabase Auth, Groq/Gemini routing, and Langfuse observability. See [Phase 15 closure report](docs/phase-15-closure.md).
+
+![DataPilot public landing page](docs/screenshots/prod/landing.png)
+*Public landing page running in production at [datapilot-ai.duckdns.org](https://datapilot-ai.duckdns.org) with static illustrative previews (no live database queries on unauthenticated pages).*
 
 ---
 
@@ -19,19 +24,44 @@
 
 Teams want fast answers from relational databases without writing repetitive SQL, while engineers cannot expose raw database credentials or trust unvalidated LLM-generated SQL against production data.
 
-DataPilot bridges that gap by combining a conversational analytics workspace with **server-enforced SQLGlot AST guardrails**, **read-only execution**, **encrypted dynamic PostgreSQL connections**, and **transparent trace and cost inspection**. It is built for analysts, developers, and product teams exploring SQLite or PostgreSQL datasets safely.
+DataPilot bridges that gap by combining a conversational analytics workspace with **server-enforced SQLGlot AST guardrails**, **read-only execution**, **encrypted dynamic PostgreSQL connections**, and **transparent trace and cost inspection**. It is designed for analysts, developers, and product teams exploring SQLite or PostgreSQL datasets safely.
+
+## AI Workspace Showcase
+
+![DataPilot AI Workspace](docs/screenshots/prod/workspace.png)
+*AI Workspace with schema-aware starter questions, active database selector, guardrailed execution banner, and live execution details panel.*
+
+---
 
 ## Key Capabilities
 
-- **Natural-language analytics & deterministic insights:** Converts questions into SQL, executes read-only queries, and produces human-readable summaries, KPIs, non-additive warnings (e.g., averages and percentages), and automatic chart recommendations without extra LLM calls.
+- **Natural-language analytics & deterministic insights:** Converts questions into SQL, executes read-only queries, and produces human-readable summaries, KPIs, non-additive warnings (for averages and percentages), and automatic chart recommendations without extra LLM calls.
 - **Conversational follow-ups & clarification continuity:** Maintains bounded session context (`ConversationStore`) for follow-ups like top-N reordering, sorting, and metric refinement. Reordering an existing top-N subset runs deterministically via SQLGlot without calling an LLM; genuinely ambiguous metrics request clarification and preserve context across transient retries.
 - **SQL generation, validation & repair:** Drafts dialect-aware SQL (SQLite and PostgreSQL), validates AST rules and table/column allowlists with SQLGlot, performs outer-join semantic checks, and runs bounded repair loops for eligible errors.
 - **Model Context Protocol (MCP) tools:** Exposes seven typed tools via the official Python MCP SDK (`list_tables`, `get_database_schema`, `get_table_details`, `generate_sql`, `validate_sql`, `execute_safe_query`, `ask_database`) orchestrated through a bounded LangGraph workflow.
 - **Multi-provider LLM routing & cost tracking:** Routes intent, SQL, repair, and answer tasks across Groq, Gemini, and OpenAI with bounded fallbacks, configurable pricing overrides (`LLM_PRICING_USD_PER_MILLION`), and verified pay-as-you-go defaults for `groq/openai/gpt-oss-120b` and `gemini/gemini-2.5-flash`. Unpriced models report `Unavailable` rather than `$0`.
-- **Dynamic PostgreSQL connections:** Users can connect external read-only PostgreSQL sources alongside the built-in Chinook SQLite demo, with AES-256-GCM credential encryption, TLS configuration, SSRF blocking, connection pooling, and per-user isolation.
+- **Dynamic PostgreSQL connections:** Connects external read-only PostgreSQL sources alongside the built-in Chinook SQLite demo, with AES-256-GCM credential encryption, TLS configuration, SSRF blocking, connection pooling, and per-user isolation.
 - **Personal workspaces & dashboards:** Private query history, saved queries (re-validated on every execution), reusable visualizations, and personal dashboards supporting direct assignment from both AI Workspace and Saved Queries plus independent per-chart refresh.
 - **Hardened authentication:** Email/password authentication via Supabase Auth with required email verification (`verifyOtp` → explicit sign-in), cross-browser `token_hash` password recovery, recovery-session isolation across both Next.js and FastAPI, enumeration-safe messaging, and direct landing-page logout.
-- **Observability & Evaluation Lab:** Correlated OpenTelemetry traces, Langfuse request-level trace grouping, bounded Prometheus metrics, Agent Inspector timelines, and a deterministic 105-case offline Chinook benchmark runner (labeled clearly as `mocked`/`offline`).
+
+| Personal Dashboards | External Connections |
+| :---: | :---: |
+| ![DataPilot Personal Dashboards](docs/screenshots/prod/dashboards.png) | ![DataPilot Database Connections](docs/screenshots/prod/connections.png) |
+| *Saved chart grid with top-N readability disclosure, reordering, and per-widget refresh.* | *Built-in Chinook demo alongside an external PostgreSQL source (endpoint redacted).* |
+
+---
+
+## Execution Transparency & Monitoring
+
+Every analytical request records structured, sanitized execution metadata without leaking prompts, SQL results, or secrets.
+
+| Agent Inspector | Observability |
+| :---: | :---: |
+| ![DataPilot Agent Inspector](docs/screenshots/prod/inspector.png) | ![DataPilot Observability](docs/screenshots/prod/observability.png) |
+| *Sanitized per-request timeline showing node timings, MCP tool calls, SQL validation, and model attribution.* | *Process-lifetime HTTP, latency, token, estimated API cost, cache, and disjoint guardrail rejection counters.* |
+
+- **Observability & Langfuse:** Correlated OpenTelemetry traces, Langfuse request-level trace grouping, and bounded Prometheus metrics protected behind bearer auth.
+- **Evaluation Lab:** Deterministic 105-case offline Chinook benchmark runner (labeled `mocked`/`offline`, distinct from live LLM metrics).
 
 ---
 
@@ -95,20 +125,6 @@ flowchart LR
 
 ---
 
-## Product Screenshots
-
-> Current production screenshots (Graphite & Emerald UI, post-Phase 15F) have **not** been captured and committed yet. Earlier Phase 9 pre-redesign images remain archived under `docs/screenshots/` for historical reference and are intentionally not embedded here so the README stays accurate.
-
-Planned production screenshots to add under `docs/screenshots/prod/`:
-- Landing page (`landing.png`)
-- AI Workspace with insights, KPIs, SQL block, and chart (`workspace.png`)
-- Personal Dashboards with multi-chart grid (`dashboards.png`)
-- Connections management page (`connections.png`)
-- Agent Inspector timeline and provider routing (`inspector.png`)
-- Observability with metrics, cost estimate, and Langfuse status (`observability.png`)
-
----
-
 ## Example Analytical Questions & Follow-Ups
 
 Against the built-in **Chinook** database:
@@ -129,7 +145,7 @@ Against connected **PostgreSQL** schemas:
 
 ## Security Architecture
 
-- **Authentication & session isolation:** Email/password auth via Supabase Auth with mandatory email confirmation (`verifyOtp` clears auto-session and redirects to `/login?verified=1`). Password recovery uses server-side `token_hash` verification, marks recovery sessions via both JWT `amr` claims and an `HttpOnly` `datapilot_recovery` cookie, blocks recovery sessions on `/app`, `/login`, `/signup`, Next.js API routes, and directly inside FastAPI `require_user()` (`403` including refreshed recovery JWTs), and forces logout cleanup after password update.
+- **Authentication & session isolation:** Email/password auth via Supabase Auth with mandatory email confirmation (`verifyOtp` clears auto-session and redirects to `/login?verified=1`). Password recovery uses server-side `token_hash` verification, marks recovery sessions via both JWT `amr` claims and an `HttpOnly` `datapilot_recovery` cookie, blocks recovery sessions on `/app`, `/login`, `/signup`, Next.js API routes, and directly inside FastAPI `require_user()` (`403`, including refreshed recovery JWTs), and forces logout cleanup after password update.
 - **Per-user isolation:** Application records (history, saved queries, visualizations, dashboards, preferences, connection metadata) are scoped to the authenticated user ID, and client-side query caches/storage reset on logout or account switch.
 - **Dynamic connection security:** External PostgreSQL passwords are encrypted at rest with AES-256-GCM (`CONNECTION_ENCRYPTION_KEY`), validated with TLS options, restricted by SSRF protections (blocking loopback, private, link-local, metadata, and internal app endpoints), and queried with read-only transactions.
 - **SQL & agent guardrails:** Every generated, cached, or saved query is parsed and validated with SQLGlot AST checks (single statement, read-only, allowlisted tables/columns, denied functions) plus row count, byte size, and execution timeout caps.
@@ -244,7 +260,7 @@ See [AWS deployment guide](docs/aws-deployment-guide.md) and [Phase 14 productio
 ├── frontend/            # Next.js 16 App Router UI, auth routes, same-origin proxy, Vitest & Playwright tests
 ├── infrastructure/aws/  # Production Docker Compose, Caddyfile, IAM policies, CloudWatch config, env templates
 ├── monitoring/          # Optional local Prometheus & Grafana stack and dashboards
-└── docs/                # Architecture guides, phase reports, deployment runbooks, screenshots
+└── docs/                # Architecture guides, phase reports, AWS deployment runbooks, production screenshots
 ```
 
 ---
