@@ -5,6 +5,7 @@
 [**Live Application → datapilot-ai.duckdns.org**](https://datapilot-ai.duckdns.org)
 
 ![CI](https://github.com/Mohit-25-tech/DataPilot/actions/workflows/ci.yml/badge.svg)
+[![License: MIT](https://img.shields.io/badge/License-MIT-10B981.svg)](LICENSE)
 ![Python](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi&logoColor=white)
 ![Next.js](https://img.shields.io/badge/Next.js-16-000000?logo=nextdotjs&logoColor=white)
@@ -295,4 +296,6 @@ See [AWS deployment guide](docs/aws-deployment-guide.md) and [Phase 14 productio
 
 ## License
 
-No license file is currently included in this repository. All rights reserved until a license is explicitly added.
+This project is licensed under the [MIT License](LICENSE) © 2026 Mohit Nirmal.
+
+Third-party packages installed via `pip` and `npm` remain governed by their own licenses (including `psycopg` under LGPL-3.0-only), and the Chinook SQLite sample database is downloaded separately from its upstream release at setup time.
