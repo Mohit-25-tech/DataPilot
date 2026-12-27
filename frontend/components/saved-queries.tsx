@@ -11,6 +11,10 @@ import { ConfirmDialog } from '@/components/shared/confirm-dialog'
 import { EmptyState } from '@/components/shared/empty-state'
 import { ErrorBanner } from '@/components/shared/error-banner'
 import { PageHeader } from '@/components/shared/page-header'
+import {
+  SaveVisualizationDialog,
+  type SaveVisualizationOutcome,
+} from '@/components/shared/save-visualization-dialog'
 import { SqlCodeBlock } from '@/components/shared/sql-code-block'
 import { StatusBadge } from '@/components/shared/status-badge'
 import { Badge } from '@/components/ui/badge'
@@ -32,8 +36,6 @@ import { toast } from '@/components/ui/sonner'
 import type { SavedChartType, SavedQueryExecuteResponse, SavedQueryRecord } from '@/lib/types'
 import { formatNumber } from '@/lib/utils'
 
-const CHART_TYPES: SavedChartType[] = ['table', 'kpi', 'bar', 'line', 'pie', 'scatter']
-
 export function SavedQueries() {
   const queryClient = useQueryClient()
   const queries = useQuery({ queryKey: ['saved-queries'], queryFn: ({ signal }) => api.savedQueries(signal) })
@@ -48,7 +50,6 @@ export function SavedQueries() {
   const [sqlText, setSqlText] = useState('')
   const [connectionId, setConnectionId] = useState('demo')
   const [vizTarget, setVizTarget] = useState<SavedQueryRecord | null>(null)
-  const [vizTitle, setVizTitle] = useState('')
   const [vizType, setVizType] = useState<SavedChartType>('bar')
   const [deleteTarget, setDeleteTarget] = useState<SavedQueryRecord | null>(null)
   const [execResults, setExecResults] = useState<Record<string, SavedQueryExecuteResponse>>({})
@@ -160,33 +161,16 @@ export function SavedQueries() {
     },
   })
 
-  const saveVizMutation = useMutation({
-    mutationFn: () => {
-      const target = vizTarget!
-      const executed = execResults[target.id]?.result
-      const axes = executed ? resolveChartAxes(executed, null, target.question) : null
-      return api.createVisualization({
-        saved_query_id: target.id,
-        title: vizTitle.trim(),
-        chart_type: vizType,
-        ...(axes && executed && executed.columns.length >= 2 && axes.xIndex !== axes.yIndex
-          ? { config: { x_key: axes.xName, y_key: axes.yName } }
-          : {}),
-      })
-    },
-    onSuccess: async () => {
-      setVizTarget(null)
-      setVizTitle('')
-      setNotice({ kind: 'ok', text: 'Visualization saved. Add it to any personal dashboard.' })
-      toast.success('Visualization saved')
-      await queryClient.invalidateQueries({ queryKey: ['visualizations'] })
-    },
-    onError: err => {
-      const text = err instanceof ApiError ? err.message : 'Could not save visualization.'
-      setNotice({ kind: 'error', text })
-      toast.error(text)
-    },
-  })
+  function handleVizSaved(outcome: SaveVisualizationOutcome) {
+    setVizTarget(null)
+    const text =
+      outcome.mode === 'existing'
+        ? `Visualization saved and added to “${outcome.dashboardTitle}”.`
+        : outcome.mode === 'new'
+          ? `Visualization saved to new dashboard “${outcome.dashboardTitle}”.`
+          : 'Visualization saved. Add it to any personal dashboard.'
+    setNotice({ kind: 'ok', text })
+  }
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault()
@@ -343,7 +327,6 @@ export function SavedQueries() {
                       title={chartTitle}
                       onClick={() => {
                         setVizTarget(item)
-                        setVizTitle(item.title)
                         setVizType(defaultVizType)
                       }}
                     >
@@ -493,54 +476,28 @@ export function SavedQueries() {
         </DialogContent>
       </Dialog>
 
-      {/* Save Visualization Dialog */}
-      <Dialog open={Boolean(vizTarget)} onOpenChange={open => !open && setVizTarget(null)}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Save visualization</DialogTitle>
-            <DialogDescription>
-              Create a reusable chart linked to “{vizTarget?.title}” for your personal dashboards.
-            </DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4 py-1">
-            <div className="space-y-1.5">
-              <Label htmlFor="sq-viz-title">Chart title</Label>
-              <Input
-                id="sq-viz-title"
-                maxLength={120}
-                value={vizTitle}
-                onChange={event => setVizTitle(event.target.value)}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="sq-viz-type">Chart type</Label>
-              <Select value={vizType} onValueChange={value => setVizType(value as SavedChartType)}>
-                <SelectTrigger id="sq-viz-type">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {CHART_TYPES.map(type => (
-                    <SelectItem key={type} value={type} className="capitalize">
-                      {type}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-          <DialogFooter>
-            <Button variant="outline" onClick={() => setVizTarget(null)}>
-              Cancel
-            </Button>
-            <Button
-              disabled={!vizTitle.trim() || saveVizMutation.isPending}
-              onClick={() => saveVizMutation.mutate()}
-            >
-              {saveVizMutation.isPending ? 'Saving…' : 'Save chart'}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <SaveVisualizationDialog
+        open={Boolean(vizTarget)}
+        targetKey={vizTarget?.id ?? null}
+        initialTitle={vizTarget?.title ?? ''}
+        initialChartType={vizType}
+        description={
+          vizTarget
+            ? `Save a reusable chart linked to “${vizTarget.title}” to your library, an existing dashboard, or a new dashboard.`
+            : undefined
+        }
+        existingSavedQueryId={vizTarget?.id ?? null}
+        chartConfig={(() => {
+          if (!vizTarget) return null
+          const executed = execResults[vizTarget.id]?.result
+          const axes = executed ? resolveChartAxes(executed, null, vizTarget.question) : null
+          return axes && executed && executed.columns.length >= 2 && axes.xIndex !== axes.yIndex
+            ? { x_key: axes.xName, y_key: axes.yName }
+            : null
+        })()}
+        onClose={() => setVizTarget(null)}
+        onSaved={handleVizSaved}
+      />
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}
