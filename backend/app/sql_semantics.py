@@ -125,7 +125,7 @@ def check_sql_semantics(
             continue
 
         # Collect all table names in this SELECT scope for unqualified column checks.
-        from_clause = select_node.args.get("from")
+        from_clause = select_node.args.get("from_") or select_node.args.get("from")
         scope_tables: list[str] = []
         if from_clause is not None and isinstance(from_clause.this, exp.Table):
             scope_tables.append(from_clause.this.name.casefold())

@@ -455,6 +455,42 @@ def _has_event_level_quantity_join(tree: exp.Expression) -> bool:
     return has_event_left_join
 
 
+def _unwrap_reorder_wrapper(tree: exp.Select) -> exp.Select:
+    """Unwrap single-source passthrough reorder wrappers so LIMIT/meta are kept."""
+    if (
+        tree.args.get("where") is not None
+        or tree.args.get("group") is not None
+        or tree.args.get("having") is not None
+        or tree.args.get("limit") is not None
+        or tree.args.get("offset") is not None
+        or tree.args.get("joins")
+    ):
+        return tree
+    from_clause = tree.args.get("from_") or tree.args.get("from")
+    if from_clause is None:
+        return tree
+    # Case 1: SELECT ... FROM (SELECT ... LIMIT N) AS _dp_ranked[_N] ORDER BY ...
+    if isinstance(from_clause.this, exp.Subquery) and isinstance(
+        from_clause.this.this, exp.Select
+    ):
+        sub_alias = (from_clause.this.alias or "").casefold()
+        if sub_alias.startswith("_dp_ranked") and tree.args.get("with_") is None:
+            return from_clause.this.this
+    # Case 2: WITH ..., _dp_ranked[_N] AS (SELECT ... LIMIT N) SELECT ... FROM it
+    with_clause = tree.args.get("with_")
+    if with_clause is not None and isinstance(from_clause.this, exp.Table):
+        tbl_name = (from_clause.this.name or "").casefold()
+        if tbl_name.startswith("_dp_ranked"):
+            ctes = list(with_clause.expressions)
+            if (
+                ctes
+                and (ctes[-1].alias or "").casefold() == tbl_name
+                and isinstance(ctes[-1].this, exp.Select)
+            ):
+                return ctes[-1].this
+    return tree
+
+
 def _extract_sql_metadata(sql: str | None, dialect: str = "sqlite") -> _SqlMetadata:
     if not sql or not sql.strip():
         return _SqlMetadata()
@@ -465,7 +501,8 @@ def _extract_sql_metadata(sql: str | None, dialect: str = "sqlite") -> _SqlMetad
         return _SqlMetadata()
     if not isinstance(tree, exp.Select):
         return _SqlMetadata()
-    limit_node = tree.args.get("limit")
+    meta_tree = _unwrap_reorder_wrapper(tree)
+    limit_node = tree.args.get("limit") or meta_tree.args.get("limit")
     has_limit = limit_node is not None
     limit_value: int | None = None
     if limit_node is not None and isinstance(limit_node.expression, exp.Literal):
@@ -475,11 +512,15 @@ def _extract_sql_metadata(sql: str | None, dialect: str = "sqlite") -> _SqlMetad
             except ValueError:
                 limit_value = None
     has_where = (
-        tree.args.get("where") is not None or tree.args.get("having") is not None
+        meta_tree.args.get("where") is not None
+        or meta_tree.args.get("having") is not None
     )
-    has_group_by = tree.args.get("group") is not None
-    has_distinct = tree.args.get("distinct") is not None
-    order_node = tree.args.get("order")
+    has_group_by = meta_tree.args.get("group") is not None
+    has_distinct = (
+        tree.args.get("distinct") is not None
+        or meta_tree.args.get("distinct") is not None
+    )
+    order_node = tree.args.get("order") or meta_tree.args.get("order")
     has_order_by = order_node is not None
     order_desc: bool | None = None
     if order_node is not None and order_node.expressions:
@@ -492,13 +533,15 @@ def _extract_sql_metadata(sql: str | None, dialect: str = "sqlite") -> _SqlMetad
         alias_to_table[tbl.name.lower()] = tbl.name
         if tbl.alias:
             alias_to_table[tbl.alias.lower()] = tbl.name
-    tables = [t.name for t in table_nodes]
+    tables = [
+        t.name for t in table_nodes if not t.name.lower().startswith("_dp_ranked")
+    ]
     primary_table = tables[0] if len(set(t.lower() for t in tables)) == 1 else None
     non_additive_cols: set[str] = set()
     div_cols: set[str] = set()
     col_source_tables: dict[str, str] = {}
     proj_names: list[str] = []
-    for proj in tree.expressions:
+    for proj in meta_tree.expressions:
         if isinstance(proj, exp.Alias):
             out_name = proj.alias.lower()
             inner_expr = proj.this
@@ -533,8 +576,8 @@ def _extract_sql_metadata(sql: str | None, dialect: str = "sqlite") -> _SqlMetad
             except ValueError:
                 primary_order_col = None
     outer_agg: str | None = None
-    if len(tree.expressions) == 1:
-        expr = tree.expressions[0]
+    if len(meta_tree.expressions) == 1:
+        expr = meta_tree.expressions[0]
         if isinstance(expr, exp.Alias):
             expr = expr.this
         if isinstance(expr, exp.Count):

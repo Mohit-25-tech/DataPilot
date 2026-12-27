@@ -151,7 +151,7 @@ it('executes and saves visualizations from saved queries', async () => {
   await waitFor(() => expect(mocks.executeSavedQuery).toHaveBeenCalledWith('q-1'))
   expect(await screen.findByText('59')).toBeInTheDocument()
   fireEvent.click(screen.getByRole('button', { name: 'Save chart' }))
-  fireEvent.click(screen.getAllByRole('button', { name: 'Save chart' })[0])
+  fireEvent.click(screen.getByRole('button', { name: 'Save visualization' }))
   await waitFor(() => expect(mocks.createVisualization).toHaveBeenCalled())
 })
 

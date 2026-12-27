@@ -359,7 +359,7 @@ def _unwrap_ranked_query(
         return tree, None
 
     # Case 1: SELECT <cols> FROM (<inner LIMIT ...>) AS _dp_ranked[_N] ORDER BY ...
-    from_clause = tree.args.get("from")
+    from_clause = tree.args.get("from_") or tree.args.get("from")
     if from_clause is not None and isinstance(from_clause.this, exp.Subquery):
         sub = from_clause.this
         if (
