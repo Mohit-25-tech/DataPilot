@@ -1,8 +1,8 @@
 # Phase 14 — Production Deployment Closure Report
 
-**Status:** **COMPLETE — Live in Production**
+**Status:** **COMPLETE — Historical Phase 14 Record** *(superseded for active release by [Phase 15 Closure](phase-15-closure.md), SHA `865b6718f503642843da3bedb2db8224261134c8`)*
 **Production URL:** <https://datapilot-ai.duckdns.org>
-**Deployed image tag:** `d05b257cad1143656143288402287517b811f90e`
+**Phase 14 deployed image tag:** `d05b257cad1143656143288402287517b811f90e`
 **AWS region:** `ap-south-1` (Mumbai)
 
 ---
