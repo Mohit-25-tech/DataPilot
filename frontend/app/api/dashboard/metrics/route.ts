@@ -110,7 +110,14 @@ export function parseMetrics(source: string) {
 }
 
 export async function GET() {
-  if (!await authenticatedSession()) return NextResponse.json({ detail: { message: 'Authentication required.' } }, { status: 401 })
+  const session = await authenticatedSession()
+  if (!session) return NextResponse.json({ detail: { message: 'Authentication required.' } }, { status: 401 })
+  if (session.isRecovery) {
+    return NextResponse.json(
+      { detail: { message: 'Complete password reset before accessing metrics.' } },
+      { status: 403, headers: { 'Cache-Control': 'no-store' } },
+    )
+  }
   const base = process.env.BACKEND_URL || 'http://127.0.0.1:8000'
   try {
     const response = await fetch(`${base.replace(/\/$/, '')}/metrics`, {

@@ -82,6 +82,12 @@ async function forward(request: NextRequest, context: { params: Promise<{ path: 
   }
   const session = await authenticatedSession()
   if (!session) return NextResponse.json({ detail: { message: 'Authentication required.' } }, { status: 401 })
+  if (session.isRecovery) {
+    return NextResponse.json(
+      { detail: { message: 'Complete password reset before accessing the workspace.' } },
+      { status: 403, headers: { 'Cache-Control': 'no-store' } },
+    )
+  }
   const base = process.env.BACKEND_URL || 'http://127.0.0.1:8000'
   const query = new URLSearchParams()
   const rawConnectionId = request.nextUrl.searchParams.get('connection_id')

@@ -16,6 +16,7 @@ import {
   Sparkles,
 } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
+import { retryTransientAuth, transientAuthRetryDelay } from '@/lib/query-retry'
 import { useActiveConnection, useHistory } from '@/components/providers'
 import { EmptyState } from '@/components/shared/empty-state'
 import { ErrorBanner } from '@/components/shared/error-banner'
@@ -49,25 +50,32 @@ export function Overview() {
   const database = useQuery({
     queryKey: ['database-health', activeConnectionId],
     queryFn: ({ signal }) => api.databaseHealth(signal, activeConnectionId),
+    retry: retryTransientAuth,
+    retryDelay: transientAuthRetryDelay,
   })
   const tables = useQuery({
     queryKey: ['tables', activeConnectionId],
     queryFn: ({ signal }) => api.tables(signal, activeConnectionId),
+    retry: retryTransientAuth,
+    retryDelay: transientAuthRetryDelay,
   })
   const recent = useQuery({
     queryKey: ['workspace-history', { limit: 5 }],
     queryFn: ({ signal }) => api.history({ limit: 5 }, signal),
-    retry: false,
+    retry: retryTransientAuth,
+    retryDelay: transientAuthRetryDelay,
   })
   const savedQueries = useQuery({
     queryKey: ['saved-queries'],
     queryFn: ({ signal }) => api.savedQueries(signal),
-    retry: false,
+    retry: retryTransientAuth,
+    retryDelay: transientAuthRetryDelay,
   })
   const dashboards = useQuery({
     queryKey: ['dashboards'],
     queryFn: ({ signal }) => api.dashboards(signal),
-    retry: false,
+    retry: retryTransientAuth,
+    retryDelay: transientAuthRetryDelay,
   })
 
   const saveMutation = useMutation({
@@ -97,32 +105,44 @@ export function Overview() {
     database.data?.database_type ||
     (activeConnectionId === 'demo' ? 'Chinook Demo' : 'Selected connection')
 
+  const dbChecking = database.isPending || (database.isFetching && !database.data)
+  const tablesChecking = tables.isPending || (tables.isFetching && !tables.data)
+  const recentChecking = recent.isPending || (recent.isFetching && !recent.data)
+  const savedChecking = savedQueries.isPending || (savedQueries.isFetching && !savedQueries.data)
+  const dashboardsChecking = dashboards.isPending || (dashboards.isFetching && !dashboards.data)
+
   const kpis: KpiItem[] = [
     {
       label: 'Active database',
-      value: database.isPending ? 'Checking' : connected ? 'Connected' : 'Unavailable',
-      detail: connected
-        ? `${activeDbLabel}${database.data?.database_type ? ` · ${database.data.database_type}` : ''}`
-        : 'Backend or source unreachable',
+      value: dbChecking ? 'Checking' : connected ? 'Connected' : 'Unavailable',
+      detail: dbChecking
+        ? 'Initializing session and checking connection…'
+        : connected
+          ? `${activeDbLabel}${database.data?.database_type ? ` · ${database.data.database_type}` : ''}`
+          : 'Backend or source unreachable',
       icon: Database,
-      tone: database.isPending ? 'default' : connected ? 'success' : 'danger',
+      tone: dbChecking ? 'default' : connected ? 'success' : 'danger',
     },
     {
       label: 'My queries',
-      value: recent.isPending ? '—' : recent.data ? formatNumber(recent.data.total) : 'Unavailable',
-      detail: recent.data ? 'Saved in your private history' : 'History endpoint unavailable',
+      value: recentChecking ? '—' : recent.data ? formatNumber(recent.data.total) : 'Unavailable',
+      detail: recentChecking
+        ? 'Loading your private history…'
+        : recent.data
+          ? 'Saved in your private history'
+          : 'History endpoint unavailable',
       icon: Clock3,
     },
     {
       label: 'Saved queries',
-      value: savedQueries.isPending ? '—' : savedQueries.data ? formatNumber(savedQueries.data.length) : 'Unavailable',
-      detail: 'Reusable validated queries',
+      value: savedChecking ? '—' : savedQueries.data ? formatNumber(savedQueries.data.length) : 'Unavailable',
+      detail: savedChecking ? 'Loading saved queries…' : 'Reusable validated queries',
       icon: Bookmark,
     },
     {
       label: 'Dashboards',
-      value: dashboards.isPending ? '—' : dashboards.data ? formatNumber(dashboards.data.length) : 'Unavailable',
-      detail: 'Personal chart collections',
+      value: dashboardsChecking ? '—' : dashboards.data ? formatNumber(dashboards.data.length) : 'Unavailable',
+      detail: dashboardsChecking ? 'Loading dashboards…' : 'Personal chart collections',
       icon: LayoutGrid,
     },
   ]
@@ -134,8 +154,8 @@ export function Overview() {
         description={`Active analytics source: ${activeDbLabel}`}
         badge={
           <StatusBadge
-            status={database.isPending ? 'pending' : connected ? 'connected' : 'unavailable'}
-            label={database.isPending ? 'Checking source' : connected ? 'Connected' : 'Unavailable'}
+            status={dbChecking ? 'pending' : connected ? 'connected' : 'unavailable'}
+            label={dbChecking ? 'Checking source' : connected ? 'Connected' : 'Unavailable'}
           />
         }
         actions={
@@ -180,7 +200,7 @@ export function Overview() {
             </Link>
           </div>
 
-          {tables.isPending ? (
+          {tablesChecking ? (
             <div className="space-y-2 p-4">
               {[0, 1, 2, 3].map(i => <Skeleton key={i} className="h-8 w-full" />)}
             </div>
@@ -253,7 +273,7 @@ export function Overview() {
             <h2 className="text-sm font-semibold text-foreground">Quick analysis</h2>
             <p className="text-xs text-muted-foreground">Starter questions matched to {activeDbLabel}</p>
           </div>
-          {tables.isPending ? (
+          {tablesChecking ? (
             <div className="space-y-2 p-4">
               {[0, 1, 2, 3].map(i => <Skeleton key={i} className="h-9 w-full" />)}
             </div>
@@ -297,7 +317,7 @@ export function Overview() {
             </Link>
           </div>
 
-          {recent.isPending ? (
+          {recentChecking ? (
             <div className="space-y-2 p-4">
               {[0, 1, 2].map(i => <Skeleton key={i} className="h-11 w-full" />)}
             </div>
@@ -405,8 +425,8 @@ export function Overview() {
               <dt className="text-muted-foreground">Analytics database</dt>
               <dd>
                 <StatusBadge
-                  status={database.isPending ? 'pending' : connected ? 'connected' : 'unavailable'}
-                  label={database.isPending ? 'Checking' : connected ? 'Connected' : 'Unavailable'}
+                  status={dbChecking ? 'pending' : connected ? 'connected' : 'unavailable'}
+                  label={dbChecking ? 'Checking' : connected ? 'Connected' : 'Unavailable'}
                 />
               </dd>
             </div>

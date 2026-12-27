@@ -4,9 +4,10 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
 import type { AgentResponse } from '@/lib/types'
 
-const client = new QueryClient({ defaultOptions: { queries: { retry: 1, staleTime: 15_000, refetchOnWindowFocus: false } } })
+const createQueryClient = () => new QueryClient({ defaultOptions: { queries: { retry: 1, staleTime: 15_000, refetchOnWindowFocus: false } } })
 export const ACTIVE_CONN_KEY = 'datapilot-active-connection'
 export const SESSION_KEY = 'datapilot-conversation-session'
+export const LAST_USER_KEY = 'datapilot-last-user-id'
 
 function createSessionId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -25,6 +26,7 @@ const HistoryContext = createContext<{
 const ConnectionContext = createContext<{ activeConnectionId: string; setActiveConnectionId: (id: string) => void } | null>(null)
 
 export function Providers({ children }: { children: ReactNode }) {
+  const [client] = useState(createQueryClient)
   const [history, setHistory] = useState<AgentResponse[]>([])
   const [conversationId, setConversationId] = useState<string>(() => createSessionId())
   const [activeConnectionId, setActiveIdState] = useState<string>('demo')

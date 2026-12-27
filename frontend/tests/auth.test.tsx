@@ -71,10 +71,31 @@ it('requests a reset link, shows recovery_expired on forgot page, and validates 
   fireEvent.click(screen.getByRole('button', { name: /Update password/ }))
   await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('reset session expired'))
 
-  updateUser.mockResolvedValueOnce({ error: null })
-  fireEvent.click(screen.getByRole('button', { name: /Update password/ }))
-  await waitFor(() => expect(updateUser).toHaveBeenCalledWith({ password: 'different123' }))
-  expect(await screen.findByRole('status')).toHaveTextContent('Password updated successfully')
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+    type: 'opaqueredirect',
+    ok: false,
+    status: 0,
+  } as Response)
+  const replaceSpy = vi.fn()
+  const originalLocation = window.location
+  Object.defineProperty(window, 'location', {
+    configurable: true,
+    value: { ...originalLocation, replace: replaceSpy },
+  })
+  try {
+    updateUser.mockResolvedValueOnce({ error: null })
+    fireEvent.click(screen.getByRole('button', { name: /Update password/ }))
+    await waitFor(() => expect(updateUser).toHaveBeenCalledWith({ password: 'different123' }))
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledWith('/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      redirect: 'manual',
+    }))
+    await waitFor(() => expect(replaceSpy).toHaveBeenCalledWith('/login?reset=1'))
+  } finally {
+    fetchSpy.mockRestore()
+    Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
+  }
 })
 
 it('shows distinct error messages for configuration, expired, pkce, recovery, and confirmation errors', async () => {
@@ -92,4 +113,44 @@ it('shows distinct error messages for configuration, expired, pkce, recovery, an
     view.unmount()
   }
   window.history.replaceState({}, '', '/')
+})
+
+it('locks reset view into retry-logout state when post-reset logout returns 500 or throws', async () => {
+  const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce({ type: 'basic', ok: false, status: 500 } as Response)
+    .mockRejectedValueOnce(new Error('network down'))
+    .mockResolvedValueOnce({ type: 'opaqueredirect', ok: false, status: 0 } as Response)
+  const replaceSpy = vi.fn()
+  const originalLocation = window.location
+  Object.defineProperty(window, 'location', {
+    configurable: true,
+    value: { ...originalLocation, replace: replaceSpy },
+  })
+  try {
+    render(<AuthForm mode="reset" />)
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'newpass123' } })
+    fireEvent.change(screen.getByLabelText('Confirm new password'), { target: { value: 'newpass123' } })
+    fireEvent.click(screen.getByRole('button', { name: /Update password/ }))
+
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('recovery session could not be cleared'))
+    expect(screen.queryByRole('link', { name: /Go to sign in/ })).not.toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /Continue to workspace/ })).not.toBeInTheDocument()
+    expect(replaceSpy).not.toHaveBeenCalled()
+    expect(screen.getByText(/workspace stays locked/i)).toBeInTheDocument()
+
+    // Retry when logout throws a network error -> stays locked, does not re-call updateUser.
+    fireEvent.click(screen.getByRole('button', { name: /Clear session & sign in/ }))
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(2))
+    expect(updateUser).toHaveBeenCalledTimes(1)
+    expect(replaceSpy).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert')).toHaveTextContent('recovery session could not be cleared')
+
+    // Third attempt succeeds -> clears storage and redirects to /login?reset=1.
+    fireEvent.click(screen.getByRole('button', { name: /Clear session & sign in/ }))
+    await waitFor(() => expect(replaceSpy).toHaveBeenCalledWith('/login?reset=1'))
+    expect(updateUser).toHaveBeenCalledTimes(1)
+  } finally {
+    fetchSpy.mockRestore()
+    Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
+  }
 })

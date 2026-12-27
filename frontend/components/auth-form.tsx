@@ -11,6 +11,7 @@ import { SqlCodeBlock } from '@/components/shared/sql-code-block'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { ACTIVE_CONN_KEY, LAST_USER_KEY, SESSION_KEY } from '@/components/providers'
 import { createClient } from '@/lib/supabase/client'
 
 type Mode = 'login' | 'signup' | 'forgot' | 'reset'
@@ -51,28 +52,79 @@ export function AuthForm({ mode }: { mode: Mode }) {
   const [confirmPassword, setConfirmPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [resetNeedsLogout, setResetNeedsLogout] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
 
   useEffect(() => {
     if (mode !== 'login' && mode !== 'forgot') return
-    const code = new URLSearchParams(window.location.search).get('error')
-    if (!code) return
-    const text =
-      code === 'configuration'
-        ? 'Authentication is not configured yet. Check your Supabase environment settings.'
-        : code === 'expired'
-          ? 'This confirmation link is expired or was already used. If your email is already confirmed, sign in below; otherwise sign up again to request a new link.'
-          : code === 'pkce'
-            ? 'Confirmation could not start a session in this browser (for example, if the link opened in a different browser or app). If your email is already confirmed, sign in below.'
-            : code === 'recovery_expired'
-              ? 'This password reset link is invalid or expired. Request a new link below.'
-              : 'That confirmation link is invalid or expired. Request a new link or try signing in.'
-    const id = window.setTimeout(() => setError(text), 0)
+    const params = new URLSearchParams(window.location.search)
+    const code = params.get('error')
+    const verified = mode === 'login' && params.get('verified') === '1'
+    const resetDone = mode === 'login' && params.get('reset') === '1'
+    if (!code && !verified && !resetDone) return
+    const id = window.setTimeout(() => {
+      if (verified) {
+        setMessage('Your email address is verified. Sign in below to open your workspace.')
+      } else if (resetDone) {
+        setMessage('Your password has been updated. Sign in with your new password.')
+      } else if (code) {
+        const text =
+          code === 'configuration'
+            ? 'Authentication is not configured yet. Check your Supabase environment settings.'
+            : code === 'expired'
+              ? 'This confirmation link is expired or was already used. If your email is already confirmed, sign in below; otherwise sign up again to request a new link.'
+              : code === 'pkce'
+                ? 'Confirmation could not start a session in this browser (for example, if the link opened in a different browser or app). If your email is already confirmed, sign in below.'
+                : code === 'recovery_expired'
+                  ? 'This password reset link is invalid or expired. Request a new link below.'
+                  : 'That confirmation link is invalid or expired. Request a new link or try signing in.'
+        setError(text)
+      }
+    }, 0)
     return () => window.clearTimeout(id)
   }, [mode])
 
   const copy = AUTH_COPY[mode]
+
+  async function clearRecoveryAndRedirect() {
+    let logoutOk = false
+    try {
+      const logoutResponse = await fetch('/auth/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+        redirect: 'manual',
+      })
+      logoutOk = logoutResponse.type === 'opaqueredirect' || logoutResponse.ok
+    } catch {
+      logoutOk = false
+    }
+    if (!logoutOk) {
+      setResetNeedsLogout(true)
+      setMessage('')
+      setError(
+        'Your password was updated, but the recovery session could not be cleared yet. Click "Clear session & sign in" below to finish.',
+      )
+      return
+    }
+    setResetNeedsLogout(false)
+    sessionStorage.removeItem(SESSION_KEY)
+    localStorage.removeItem(ACTIVE_CONN_KEY)
+    localStorage.removeItem(LAST_USER_KEY)
+    setMessage('Password updated successfully. Redirecting to sign in…')
+    window.location.replace('/login?reset=1')
+  }
+
+  async function retryResetLogout() {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await clearRecoveryAndRedirect()
+    } finally {
+      setBusy(false)
+    }
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -85,6 +137,10 @@ export function AuthForm({ mode }: { mode: Mode }) {
       if (mode === 'login') {
         const { error } = await client.auth.signInWithPassword({ email: email.trim(), password })
         if (error) throw error
+        // Ensure browser auth client has flushed session cookies before navigating to /app.
+        if (typeof client.auth.getSession === 'function') {
+          await client.auth.getSession().catch(() => undefined)
+        }
         router.replace('/app')
         router.refresh()
       } else if (mode === 'signup') {
@@ -94,14 +150,13 @@ export function AuthForm({ mode }: { mode: Mode }) {
           options: { emailRedirectTo: `${window.location.origin}/auth/callback` },
         })
         if (error) throw error
-        if (data?.session) {
-          router.replace('/app')
-          router.refresh()
-        } else {
-          setMessage(
-            'If this email is eligible for a new account, we sent a confirmation link. If you already have an account, sign in or use Forgot password.',
-          )
+        if (data?.session && typeof client.auth.signOut === 'function') {
+          // Enforce explicit verification/sign-in flow rather than auto-entering /app.
+          await client.auth.signOut({ scope: 'local' }).catch(() => undefined)
         }
+        setMessage(
+          'If this email is eligible for a new account, we sent a confirmation link. If you already have an account, sign in or use Forgot password.',
+        )
       } else if (mode === 'forgot') {
         const { error } = await client.auth.resetPasswordForEmail(email.trim(), {
           redirectTo: `${window.location.origin}/auth/callback?next=/auth/reset-password`,
@@ -111,6 +166,10 @@ export function AuthForm({ mode }: { mode: Mode }) {
           'If an account exists for that email, a password reset link has been sent. Check your inbox and spam folder.',
         )
       } else {
+        if (password.length < 8) {
+          setError('Password must be at least 8 characters long.')
+          return
+        }
         if (password !== confirmPassword) {
           setError('Passwords do not match. Please re-enter both fields.')
           return
@@ -119,7 +178,7 @@ export function AuthForm({ mode }: { mode: Mode }) {
         if (error) throw error
         setPassword('')
         setConfirmPassword('')
-        setMessage('Password updated successfully. You can continue to your workspace.')
+        await clearRecoveryAndRedirect()
       }
     } catch (failure) {
       const errCode =
@@ -163,6 +222,31 @@ export function AuthForm({ mode }: { mode: Mode }) {
             <p className="text-sm leading-relaxed text-muted-foreground">{copy.subtitle}</p>
           </div>
 
+          {resetNeedsLogout ? (
+            <div className="mt-7 space-y-4">
+              {error && (
+                <p
+                  role="alert"
+                  className="rounded-md border border-destructive/35 bg-destructive/10 px-3 py-2.5 text-xs leading-relaxed text-destructive"
+                >
+                  {error}
+                </p>
+              )}
+              <Button type="button" disabled={busy} onClick={retryResetLogout} className="h-10 w-full">
+                {busy ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    Clearing session…
+                  </>
+                ) : (
+                  <>
+                    Clear session &amp; sign in
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </>
+                )}
+              </Button>
+            </div>
+          ) : (
           <form onSubmit={submit} className="mt-7 space-y-4">
             {mode !== 'reset' && (
               <div className="space-y-1.5">
@@ -269,11 +353,14 @@ export function AuthForm({ mode }: { mode: Mode }) {
               )}
             </Button>
           </form>
+          )}
 
           <div className="mt-6 border-t border-border pt-5 text-center text-xs text-muted-foreground">
-            {mode === 'reset' && message ? (
-              <Link href="/app" className="font-medium text-primary hover:underline">
-                Continue to workspace
+            {mode === 'reset' && resetNeedsLogout ? (
+              <p>Your workspace stays locked until the recovery session is cleared.</p>
+            ) : mode === 'reset' && message ? (
+              <Link href="/login?reset=1" className="font-medium text-primary hover:underline">
+                Go to sign in
               </Link>
             ) : mode === 'login' ? (
               <p>

@@ -27,7 +27,8 @@ import {
   Sun,
 } from 'lucide-react'
 import { api } from '@/lib/api'
-import { ACTIVE_CONN_KEY, SESSION_KEY, useActiveConnection, useHistory } from '@/components/providers'
+import { retryTransientAuth, transientAuthRetryDelay } from '@/lib/query-retry'
+import { ACTIVE_CONN_KEY, LAST_USER_KEY, SESSION_KEY, useActiveConnection, useHistory } from '@/components/providers'
 import { BrandLogo } from '@/components/landing/brand-logo'
 import { CommandPalette } from '@/components/shared/command-palette'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
@@ -157,7 +158,7 @@ function SidebarNavContent({
   )
 }
 
-export function AppShell({ children, userEmail }: { children: ReactNode; userEmail: string }) {
+export function AppShell({ children, userEmail, userId }: { children: ReactNode; userEmail: string; userId?: string }) {
   const pathname = usePathname()
   const queryClient = useQueryClient()
   const { activeConnectionId, setActiveConnectionId } = useActiveConnection()
@@ -171,20 +172,37 @@ export function AppShell({ children, userEmail }: { children: ReactNode; userEma
   const themeHydrated = useRef(false)
   const accountMenuRef = useRef<HTMLDivElement | null>(null)
 
+  useEffect(() => {
+    if (!userId) return
+    const previousUserId = localStorage.getItem(LAST_USER_KEY)
+    if (previousUserId && previousUserId !== userId) {
+      queryClient.clear()
+      clearHistory()
+      sessionStorage.removeItem(SESSION_KEY)
+      localStorage.removeItem(ACTIVE_CONN_KEY)
+      window.setTimeout(() => setActiveConnectionId('demo'), 0)
+    }
+    localStorage.setItem(LAST_USER_KEY, userId)
+  }, [userId, queryClient, clearHistory, setActiveConnectionId])
+
   const health = useQuery({
     queryKey: ['health'],
     queryFn: ({ signal }) => api.health(signal),
+    retry: retryTransientAuth,
+    retryDelay: transientAuthRetryDelay,
     refetchInterval: 30_000,
   })
   const account = useQuery({
     queryKey: ['account'],
     queryFn: ({ signal }) => api.account(signal),
-    retry: false,
+    retry: retryTransientAuth,
+    retryDelay: transientAuthRetryDelay,
   })
   const connections = useQuery({
     queryKey: ['connections'],
     queryFn: ({ signal }) => api.connections(signal),
-    retry: false,
+    retry: retryTransientAuth,
+    retryDelay: transientAuthRetryDelay,
   })
 
   useEffect(() => {
@@ -264,6 +282,7 @@ export function AppShell({ children, userEmail }: { children: ReactNode; userEma
       clearHistory()
       sessionStorage.removeItem(SESSION_KEY)
       localStorage.removeItem(ACTIVE_CONN_KEY)
+      localStorage.removeItem(LAST_USER_KEY)
       setAccountOpen(false)
       window.location.replace('/')
     } catch {

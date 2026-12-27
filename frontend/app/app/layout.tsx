@@ -5,5 +5,6 @@ import { authenticatedSession } from '@/lib/supabase/server'
 export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
   const session = await authenticatedSession()
   if (!session) redirect('/login')
-  return <AppShell userEmail={session.email}>{children}</AppShell>
+  if (session.isRecovery) redirect('/auth/reset-password')
+  return <AppShell userEmail={session.email} userId={session.userId}>{children}</AppShell>
 }
