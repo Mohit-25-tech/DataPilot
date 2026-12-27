@@ -494,7 +494,7 @@ export function Inspector() {
                           {attempt.input_tokens ?? '—'} / {attempt.output_tokens ?? '—'}
                         </TableCell>
                         <TableCell className="text-right font-mono text-xs text-muted-foreground tabular-nums">
-                          {attempt.estimated_cost_usd ? `$${attempt.estimated_cost_usd}` : 'Unavailable'}
+                          {attempt.estimated_cost_usd != null ? `$${attempt.estimated_cost_usd}` : 'Unavailable'}
                         </TableCell>
                       </TableRow>
                     ))}

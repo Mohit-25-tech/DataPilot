@@ -23,6 +23,16 @@ RETRYABLE = frozenset(
 )
 TASKS = frozenset({"intent", "sql", "repair", "answer"})
 
+# Verified official pay-as-you-go rates (USD per 1M tokens) as of 2026-12-27.
+# LLM_PRICING_USD_PER_MILLION always takes precedence when configured.
+# Sources:
+# - Groq openai/gpt-oss-120b: https://console.groq.com/docs/model/openai/gpt-oss-120b
+# - Google gemini-2.5-flash: https://ai.google.dev/gemini-api/docs/pricing
+_DEFAULT_PRICING_USD_PER_MILLION: dict[str, tuple[Decimal, Decimal]] = {
+    "groq/openai/gpt-oss-120b": (Decimal("0.33"), Decimal("0.71")),
+    "gemini/gemini-2.5-flash": (Decimal("0.30"), Decimal("2.50")),
+}
+
 
 @dataclass(frozen=True)
 class ModelAttempt:
@@ -105,25 +115,54 @@ class LLMRouter:
         }.get(name)
         return (key.get_secret_value().strip() if key else None), model
 
+    def _rate_pair(self, provider: str, model: str) -> tuple[Decimal, Decimal] | None:
+        key = f"{provider}/{model}"
+        configured = (self.config.llm_pricing_usd_per_million or "").strip()
+        if configured:
+            for part in configured.split(","):
+                entry = part.strip()
+                if not entry:
+                    continue
+                try:
+                    identifier, input_rate, output_rate = entry.rsplit(":", 2)
+                except ValueError:
+                    continue
+                if identifier.strip() != key:
+                    continue
+                try:
+                    rates = (Decimal(input_rate.strip()), Decimal(output_rate.strip()))
+                except InvalidOperation:
+                    # Explicit invalid override must fail safe to unavailable.
+                    return None
+                if any(rate < 0 or not rate.is_finite() for rate in rates):
+                    return None
+                return rates
+        return _DEFAULT_PRICING_USD_PER_MILLION.get(key)
+
+    def _price_breakdown(
+        self,
+        provider: str,
+        model: str,
+        usage: TokenUsage | None,
+        *,
+        fallback_model: str | None = None,
+    ) -> tuple[Decimal, Decimal, Decimal] | None:
+        if not usage or usage.input_tokens is None or usage.output_tokens is None:
+            return None
+        rates = self._rate_pair(provider, model)
+        if rates is None and fallback_model and fallback_model != model:
+            rates = self._rate_pair(provider, fallback_model)
+        if rates is None:
+            return None
+        input_cost = (Decimal(usage.input_tokens) * rates[0]) / Decimal(1_000_000)
+        output_cost = (Decimal(usage.output_tokens) * rates[1]) / Decimal(1_000_000)
+        return input_cost, output_cost, input_cost + output_cost
+
     def _price(
         self, provider: str, model: str, usage: TokenUsage | None
     ) -> Decimal | None:
-        if not usage or usage.input_tokens is None or usage.output_tokens is None:
-            return None
-        for part in (self.config.llm_pricing_usd_per_million or "").split(","):
-            try:
-                identifier, input_rate, output_rate = part.strip().rsplit(":", 2)
-                if identifier == f"{provider}/{model}":
-                    rates = (Decimal(input_rate), Decimal(output_rate))
-                    if any(rate < 0 or not rate.is_finite() for rate in rates):
-                        return None
-                    return (
-                        Decimal(usage.input_tokens) * rates[0]
-                        + Decimal(usage.output_tokens) * rates[1]
-                    ) / Decimal(1_000_000)
-            except (ValueError, InvalidOperation):
-                continue
-        return None
+        breakdown = self._price_breakdown(provider, model, usage)
+        return breakdown[2] if breakdown is not None else None
 
     async def _request(
         self,
@@ -275,33 +314,45 @@ class LLMRouter:
                         except Exception:
                             pass
                 else:
-                    price = self._price(provider, model, usage)
+                    price_breakdown = self._price_breakdown(
+                        provider, actual_model, usage, fallback_model=model
+                    )
+                    price = price_breakdown[2] if price_breakdown is not None else None
                     if observation is not None:
                         try:
                             if hasattr(observation, "update"):
-                                observation.update(
-                                    usage_details={
-                                        key: value
-                                        for key, value in {
-                                            "input": usage.input_tokens
-                                            if usage
-                                            else None,
-                                            "output": usage.output_tokens
-                                            if usage
-                                            else None,
-                                        }.items()
-                                        if value is not None
-                                    },
-                                    cost_details={"total": float(price)}
-                                    if price is not None
-                                    else None,
-                                    metadata={
+                                usage_details: dict[str, int] = {}
+                                if usage is not None:
+                                    if usage.input_tokens is not None:
+                                        usage_details["input"] = usage.input_tokens
+                                    if usage.output_tokens is not None:
+                                        usage_details["output"] = usage.output_tokens
+                                    if (
+                                        usage.input_tokens is not None
+                                        and usage.output_tokens is not None
+                                    ):
+                                        usage_details["total"] = (
+                                            usage.input_tokens + usage.output_tokens
+                                        )
+                                update_kwargs: dict[str, object] = {
+                                    "metadata": {
                                         "provider": provider,
                                         "task": self.task,
                                         "attempt": configured,
                                         "is_fallback": bool(fallback_reason),
-                                    },
-                                )
+                                    }
+                                }
+                                if actual_model and actual_model != model:
+                                    update_kwargs["model"] = actual_model
+                                if usage_details:
+                                    update_kwargs["usage_details"] = usage_details
+                                if price_breakdown is not None:
+                                    update_kwargs["cost_details"] = {
+                                        "input": float(price_breakdown[0]),
+                                        "output": float(price_breakdown[1]),
+                                        "total": float(price_breakdown[2]),
+                                    }
+                                observation.update(**update_kwargs)
                             else:
                                 observation.set_attribute("llm.provider", provider)
                                 observation.set_attribute("llm.task", self.task)
