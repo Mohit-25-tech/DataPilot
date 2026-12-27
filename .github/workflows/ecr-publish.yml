@@ -49,11 +49,14 @@ jobs:
           check_image() {
             local repo="$1"
             local out
-            out=$(aws ecr batch-get-image \
+            if ! out=$(aws ecr batch-get-image \
               --region "$AWS_REGION" \
               --repository-name "$repo" \
               --image-ids "imageTag=${IMAGE_TAG}" \
-              --output json)
+              --output json); then
+              echo "ECR API error checking ${repo}:${IMAGE_TAG} (permission, repository, or network failure)" >&2
+              return 1
+            fi
             python3 - "$out" "$repo" "$IMAGE_TAG" <<'PY'
           import json, sys
           data = json.loads(sys.argv[1])
@@ -67,10 +70,13 @@ jobs:
               print(f"Invalid digest returned for {repo}:{tag}", file=sys.stderr)
               sys.exit(1)
           failures = data.get("failures") or []
-          if failures and failures[0].get("failureCode") == "ImageNotFound":
+          if (
+              len(failures) == 1
+              and failures[0].get("failureCode") == "ImageNotFound"
+          ):
               print("false")
               sys.exit(0)
-          print(f"Unexpected ECR batch-get-image response for {repo}:{tag}: {failures}", file=sys.stderr)
+          print(f"Unexpected ECR batch-get-image failure for {repo}:{tag}: {failures}", file=sys.stderr)
           sys.exit(1)
           PY
           }
@@ -113,31 +119,41 @@ jobs:
           BACKEND_REPO: ${{ vars.ECR_BACKEND_REPO || 'datapilot-backend' }}
           FRONTEND_REPO: ${{ vars.ECR_FRONTEND_REPO || 'datapilot-frontend' }}
           IMAGE_TAG: ${{ github.sha }}
+          PUSH_BACKEND_OUTCOME: ${{ steps.push-backend.outcome }}
+          PUSH_FRONTEND_OUTCOME: ${{ steps.push-frontend.outcome }}
         run: |
           set -euo pipefail
           verify_image() {
             local repo="$1"
+            local push_outcome="$2"
             local out
-            out=$(aws ecr batch-get-image \
+            if ! out=$(aws ecr batch-get-image \
               --region "$AWS_REGION" \
               --repository-name "$repo" \
               --image-ids "imageTag=${IMAGE_TAG}" \
-              --output json)
-            python3 - "$out" "$repo" "$IMAGE_TAG" <<'PY'
+              --output json); then
+              echo "ECR API error verifying ${repo}:${IMAGE_TAG} (push outcome: ${push_outcome})" >&2
+              return 1
+            fi
+            python3 - "$out" "$repo" "$IMAGE_TAG" "$push_outcome" <<'PY'
           import json, sys
           data = json.loads(sys.argv[1])
-          repo, tag = sys.argv[2], sys.argv[3]
+          repo, tag, push_outcome = sys.argv[2], sys.argv[3], sys.argv[4]
           images = data.get("images") or []
           if not images:
-              print(f"MISSING image in ECR: {repo}:{tag}", file=sys.stderr)
+              failures = data.get("failures") or []
+              print(f"MISSING image in ECR: {repo}:{tag} (push outcome: {push_outcome}, failures: {failures})", file=sys.stderr)
               sys.exit(1)
           digest = (images[0].get("imageId") or {}).get("imageDigest") or ""
           if not digest.startswith("sha256:"):
-              print(f"INVALID digest in ECR for {repo}:{tag}: {digest}", file=sys.stderr)
+              print(f"INVALID digest in ECR for {repo}:{tag}: {digest} (push outcome: {push_outcome})", file=sys.stderr)
               sys.exit(1)
-          print(f"Verified {repo}:{tag} -> {digest}")
+          if push_outcome == "failure":
+              print(f"Accepted concurrent publish for {repo}:{tag} -> {digest}")
+          else:
+              print(f"Verified {repo}:{tag} -> {digest} (push outcome: {push_outcome})")
           PY
           }
 
-          verify_image "$BACKEND_REPO"
-          verify_image "$FRONTEND_REPO"
+          verify_image "$BACKEND_REPO" "$PUSH_BACKEND_OUTCOME"
+          verify_image "$FRONTEND_REPO" "$PUSH_FRONTEND_OUTCOME"
