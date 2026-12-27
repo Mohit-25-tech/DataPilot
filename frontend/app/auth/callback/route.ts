@@ -1,6 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getPublicOrigin } from '@/lib/http-origin'
-import { createClient, type PendingCookie } from '@/lib/supabase/server'
+import {
+  createClient,
+  dedupeCookies,
+  isRecoveryClaims,
+  RECOVERY_COOKIE_NAME,
+  type PendingCookie,
+} from '@/lib/supabase/server'
 
 const ALLOWED_OTP_TYPES = new Set(['signup', 'recovery', 'email', 'email_change'] as const)
 type AllowedOtpType = 'signup' | 'recovery' | 'email' | 'email_change'
@@ -29,16 +35,43 @@ function classifyCallbackError(
 
 function redirectWithCookies(url: URL, pendingCookies: PendingCookie[]) {
   const response = NextResponse.redirect(url)
-  for (const { name, value, options } of pendingCookies) {
+  response.headers.set('Cache-Control', 'no-store')
+  const items = typeof dedupeCookies === 'function' ? dedupeCookies(pendingCookies) : pendingCookies
+  for (const { name, value, options } of items) {
     response.cookies.set(name, value, options)
   }
   return response
 }
 
+function recoveryCookie(value: '1' | '', baseUrl: URL): PendingCookie {
+  return {
+    name: RECOVERY_COOKIE_NAME,
+    value,
+    options: {
+      path: '/',
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: baseUrl.protocol === 'https:',
+      maxAge: value === '1' ? 3600 : 0,
+    },
+  }
+}
+
+async function detectRecoverySession(client: NonNullable<Awaited<ReturnType<typeof createClient>>>): Promise<boolean> {
+  try {
+    if (typeof client.auth.getClaims !== 'function') return false
+    const { data, error } = await client.auth.getClaims()
+    if (error || !data?.claims) return false
+    return isRecoveryClaims(data.claims as Record<string, unknown>)
+  } catch {
+    return false
+  }
+}
+
 export async function GET(request: NextRequest) {
   const pendingCookies: PendingCookie[] = []
   const client = await createClient(pendingCookies)
-  const baseUrl = getPublicOrigin(request)
+  const baseUrl = new URL(getPublicOrigin(request))
   if (!client) return NextResponse.redirect(new URL('/login?error=configuration', baseUrl))
 
   const params = request.nextUrl.searchParams
@@ -52,30 +85,49 @@ export async function GET(request: NextRequest) {
 
   if (queryError || queryErrorCode) {
     const reason = classifyCallbackError(null, { isRecovery, queryErrorCode })
-    return redirectWithCookies(new URL(`/login?error=${reason}`, baseUrl), pendingCookies)
+    const target = isRecovery ? `/forgot-password?error=${reason}` : `/login?error=${reason}`
+    return redirectWithCookies(new URL(target, baseUrl), pendingCookies)
   }
 
   if (code) {
     const { error } = await client.auth.exchangeCodeForSession(code)
-    if (!error) return redirectWithCookies(new URL(next, baseUrl), pendingCookies)
+    if (!error) {
+      const recoveryDetected = isRecovery || await detectRecoverySession(client)
+      if (recoveryDetected) {
+        pendingCookies.push(recoveryCookie('1', baseUrl))
+        return redirectWithCookies(new URL('/auth/reset-password', baseUrl), pendingCookies)
+      }
+      // Require explicit sign-in after email verification instead of auto-entering /app.
+      if (typeof client.auth.signOut === 'function') {
+        await client.auth.signOut({ scope: 'local' }).catch(() => undefined)
+      }
+      pendingCookies.push(recoveryCookie('', baseUrl))
+      return redirectWithCookies(new URL('/login?verified=1', baseUrl), pendingCookies)
+    }
     const reason = classifyCallbackError(error, { isRecovery, queryErrorCode })
-    return redirectWithCookies(new URL(`/login?error=${reason}`, baseUrl), pendingCookies)
+    const target = isRecovery ? `/forgot-password?error=${reason}` : `/login?error=${reason}`
+    return redirectWithCookies(new URL(target, baseUrl), pendingCookies)
   }
 
   if (tokenHash && type && ALLOWED_OTP_TYPES.has(type as AllowedOtpType)) {
     const { error } = await client.auth.verifyOtp({ token_hash: tokenHash, type: type as AllowedOtpType })
     if (!error) {
-      return redirectWithCookies(
-        new URL(type === 'recovery' ? '/auth/reset-password' : next, baseUrl),
-        pendingCookies,
-      )
+      if (type === 'recovery' || await detectRecoverySession(client)) {
+        pendingCookies.push(recoveryCookie('1', baseUrl))
+        return redirectWithCookies(new URL('/auth/reset-password', baseUrl), pendingCookies)
+      }
+      // Require explicit sign-in after email verification instead of auto-entering /app.
+      if (typeof client.auth.signOut === 'function') {
+        await client.auth.signOut({ scope: 'local' }).catch(() => undefined)
+      }
+      pendingCookies.push(recoveryCookie('', baseUrl))
+      return redirectWithCookies(new URL('/login?verified=1', baseUrl), pendingCookies)
     }
     const reason = classifyCallbackError(error, { isRecovery, queryErrorCode })
-    return redirectWithCookies(new URL(`/login?error=${reason}`, baseUrl), pendingCookies)
+    const target = isRecovery ? `/forgot-password?error=${reason}` : `/login?error=${reason}`
+    return redirectWithCookies(new URL(target, baseUrl), pendingCookies)
   }
 
-  return redirectWithCookies(
-    new URL(`/login?error=${isRecovery ? 'recovery_expired' : 'confirmation'}`, baseUrl),
-    pendingCookies,
-  )
+  const target = isRecovery ? '/forgot-password?error=recovery_expired' : '/login?error=confirmation'
+  return redirectWithCookies(new URL(target, baseUrl), pendingCookies)
 }

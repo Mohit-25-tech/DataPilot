@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server'
 import { getPublicOrigin } from '@/lib/http-origin'
-import { createClient, type PendingCookie } from '@/lib/supabase/server'
+import { createClient, dedupeCookies, RECOVERY_COOKIE_NAME, type PendingCookie } from '@/lib/supabase/server'
 
 export const dynamic = 'force-dynamic'
 
@@ -32,9 +32,22 @@ export async function POST(request: Request) {
       )
     }
   }
-  const response = NextResponse.redirect(new URL('/', publicOrigin), { status: 303 })
+  const originUrl = new URL(publicOrigin)
+  pendingCookies.push({
+    name: RECOVERY_COOKIE_NAME,
+    value: '',
+    options: {
+      path: '/',
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: originUrl.protocol === 'https:',
+      maxAge: 0,
+    },
+  })
+  const response = NextResponse.redirect(new URL('/', originUrl), { status: 303 })
   response.headers.set('Cache-Control', 'no-store')
-  for (const { name, value, options } of pendingCookies) {
+  const items = typeof dedupeCookies === 'function' ? dedupeCookies(pendingCookies) : pendingCookies
+  for (const { name, value, options } of items) {
     response.cookies.set(name, value, options)
   }
   return response

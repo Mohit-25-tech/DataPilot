@@ -40,6 +40,13 @@ async def require_user(request: Request) -> AuthUser:
             raise HTTPException(status_code=401, detail="Invalid or expired session")
         if payload.get("is_anonymous") or not payload.get("email"):
             raise HTTPException(status_code=401, detail="Invalid or expired session")
+        if (
+            "email_confirmed_at" in payload
+            and payload.get("email_confirmed_at") is None
+        ):
+            raise HTTPException(status_code=401, detail="Email verification required")
+        if "email_confirmed_at" in payload and payload.get("email_confirmed_at") is None:
+            raise HTTPException(status_code=401, detail="Email verification required")
         return AuthUser(id=UUID(payload["id"]), email=payload.get("email") or "")
     except (httpx.TimeoutException, httpx.TransportError) as exc:
         raise HTTPException(

@@ -5,7 +5,14 @@ import { authenticatedSession } from '@/lib/supabase/server'
 export const runtime = 'nodejs'
 
 export async function GET() {
-  if (!await authenticatedSession()) return NextResponse.json({ detail: { message: 'Authentication required.' } }, { status: 401 })
+  const session = await authenticatedSession()
+  if (!session) return NextResponse.json({ detail: { message: 'Authentication required.' } }, { status: 401 })
+  if (session.isRecovery) {
+    return NextResponse.json(
+      { detail: { message: 'Complete password reset before accessing evaluation reports.' } },
+      { status: 403, headers: { 'Cache-Control': 'no-store' } },
+    )
+  }
   const path = process.env.EVALUATION_REPORT_PATH
   if (!path) return NextResponse.json({ detail: { message: 'No evaluation report configured.' } }, { status: 404 })
   try {
