@@ -38,7 +38,53 @@ jobs:
 
       - uses: docker/setup-buildx-action@v3
 
-      - name: Build and push backend image
+      - name: Check existing backend and frontend images in ECR
+        id: check-ecr
+        env:
+          BACKEND_REPO: ${{ vars.ECR_BACKEND_REPO || 'datapilot-backend' }}
+          FRONTEND_REPO: ${{ vars.ECR_FRONTEND_REPO || 'datapilot-frontend' }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          check_image() {
+            local repo="$1"
+            local out
+            out=$(aws ecr batch-get-image \
+              --region "$AWS_REGION" \
+              --repository-name "$repo" \
+              --image-ids "imageTag=${IMAGE_TAG}" \
+              --output json)
+            python3 - "$out" "$repo" "$IMAGE_TAG" <<'PY'
+          import json, sys
+          data = json.loads(sys.argv[1])
+          repo, tag = sys.argv[2], sys.argv[3]
+          images = data.get("images") or []
+          if images:
+              digest = (images[0].get("imageId") or {}).get("imageDigest") or ""
+              if digest.startswith("sha256:"):
+                  print("true")
+                  sys.exit(0)
+              print(f"Invalid digest returned for {repo}:{tag}", file=sys.stderr)
+              sys.exit(1)
+          failures = data.get("failures") or []
+          if failures and failures[0].get("failureCode") == "ImageNotFound":
+              print("false")
+              sys.exit(0)
+          print(f"Unexpected ECR batch-get-image response for {repo}:{tag}: {failures}", file=sys.stderr)
+          sys.exit(1)
+          PY
+          }
+
+          BACKEND_EXISTS=$(check_image "$BACKEND_REPO")
+          FRONTEND_EXISTS=$(check_image "$FRONTEND_REPO")
+          echo "backend_exists=${BACKEND_EXISTS}" >> "$GITHUB_OUTPUT"
+          echo "frontend_exists=${FRONTEND_EXISTS}" >> "$GITHUB_OUTPUT"
+          echo "ECR tag ${IMAGE_TAG}: backend_exists=${BACKEND_EXISTS}, frontend_exists=${FRONTEND_EXISTS}"
+
+      - name: Build and push backend image (if missing)
+        if: ${{ steps.check-ecr.outputs.backend_exists != 'true' }}
+        id: push-backend
+        continue-on-error: true
         uses: docker/build-push-action@v6
         with:
           context: backend
@@ -47,7 +93,10 @@ jobs:
           cache-from: type=gha,scope=backend
           cache-to: type=gha,mode=max,scope=backend
 
-      - name: Build and push frontend image
+      - name: Build and push frontend image (if missing)
+        if: ${{ steps.check-ecr.outputs.frontend_exists != 'true' }}
+        id: push-frontend
+        continue-on-error: true
         uses: docker/build-push-action@v6
         with:
           context: frontend
@@ -58,3 +107,37 @@ jobs:
             NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=${{ vars.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY }}
           cache-from: type=gha,scope=frontend
           cache-to: type=gha,mode=max,scope=frontend
+
+      - name: Verify both images exist in ECR (handles concurrent publish race)
+        env:
+          BACKEND_REPO: ${{ vars.ECR_BACKEND_REPO || 'datapilot-backend' }}
+          FRONTEND_REPO: ${{ vars.ECR_FRONTEND_REPO || 'datapilot-frontend' }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          verify_image() {
+            local repo="$1"
+            local out
+            out=$(aws ecr batch-get-image \
+              --region "$AWS_REGION" \
+              --repository-name "$repo" \
+              --image-ids "imageTag=${IMAGE_TAG}" \
+              --output json)
+            python3 - "$out" "$repo" "$IMAGE_TAG" <<'PY'
+          import json, sys
+          data = json.loads(sys.argv[1])
+          repo, tag = sys.argv[2], sys.argv[3]
+          images = data.get("images") or []
+          if not images:
+              print(f"MISSING image in ECR: {repo}:{tag}", file=sys.stderr)
+              sys.exit(1)
+          digest = (images[0].get("imageId") or {}).get("imageDigest") or ""
+          if not digest.startswith("sha256:"):
+              print(f"INVALID digest in ECR for {repo}:{tag}: {digest}", file=sys.stderr)
+              sys.exit(1)
+          print(f"Verified {repo}:{tag} -> {digest}")
+          PY
+          }
+
+          verify_image "$BACKEND_REPO"
+          verify_image "$FRONTEND_REPO"
