@@ -71,10 +71,31 @@ it('requests a reset link, shows recovery_expired on forgot page, and validates 
   fireEvent.click(screen.getByRole('button', { name: /Update password/ }))
   await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('reset session expired'))
 
-  updateUser.mockResolvedValueOnce({ error: null })
-  fireEvent.click(screen.getByRole('button', { name: /Update password/ }))
-  await waitFor(() => expect(updateUser).toHaveBeenCalledWith({ password: 'different123' }))
-  expect(await screen.findByRole('status')).toHaveTextContent('Password updated successfully')
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce({
+    type: 'opaqueredirect',
+    ok: false,
+    status: 0,
+  } as Response)
+  const replaceSpy = vi.fn()
+  const originalLocation = window.location
+  Object.defineProperty(window, 'location', {
+    configurable: true,
+    value: { ...originalLocation, replace: replaceSpy },
+  })
+  try {
+    updateUser.mockResolvedValueOnce({ error: null })
+    fireEvent.click(screen.getByRole('button', { name: /Update password/ }))
+    await waitFor(() => expect(updateUser).toHaveBeenCalledWith({ password: 'different123' }))
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledWith('/auth/logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      redirect: 'manual',
+    }))
+    await waitFor(() => expect(replaceSpy).toHaveBeenCalledWith('/login?reset=1'))
+  } finally {
+    fetchSpy.mockRestore()
+    Object.defineProperty(window, 'location', { configurable: true, value: originalLocation })
+  }
 })
 
 it('shows distinct error messages for configuration, expired, pkce, recovery, and confirmation errors', async () => {

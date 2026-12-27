@@ -17,7 +17,7 @@ beforeEach(() => {
 it('restores a verified cookie session for protected pages', async () => {
   getClaims.mockResolvedValue({ data: { claims: { sub: 'user-id', email: 'user@example.com' } }, error: null })
   getSession.mockResolvedValue({ data: { session: { access_token: 'verified-token' } } })
-  expect(await authenticatedSession()).toEqual({ userId: 'user-id', email: 'user@example.com', token: 'verified-token' })
+  expect(await authenticatedSession()).toEqual({ userId: 'user-id', email: 'user@example.com', token: 'verified-token', isRecovery: false })
 })
 
 it('rejects expired or unverified cookie sessions', async () => {

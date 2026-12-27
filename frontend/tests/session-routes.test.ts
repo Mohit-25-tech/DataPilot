@@ -3,7 +3,10 @@ import { beforeEach, expect, it, vi } from 'vitest'
 const { exchangeCodeForSession, verifyOtp, signOut, createClient } = vi.hoisted(() => ({
   exchangeCodeForSession: vi.fn(), verifyOtp: vi.fn(), signOut: vi.fn(), createClient: vi.fn(),
 }))
-vi.mock('@/lib/supabase/server', () => ({ createClient }))
+vi.mock('@/lib/supabase/server', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/lib/supabase/server')>()
+  return { ...actual, createClient }
+})
 
 import { GET as callback } from '@/app/auth/callback/route'
 import { POST as logout } from '@/app/auth/logout/route'
@@ -17,10 +20,12 @@ beforeEach(() => {
   createClient.mockResolvedValue({ auth: { exchangeCodeForSession, verifyOtp, signOut } })
 })
 
-it('exchanges an email-confirmation code for a session', async () => {
+it('exchanges an email-confirmation code, clears auto-session, and redirects to login?verified=1', async () => {
   const response = await callback(new NextRequest('http://localhost:3001/auth/callback?code=valid'))
   expect(exchangeCodeForSession).toHaveBeenCalledWith('valid')
-  expect(response.headers.get('location')).toBe('http://localhost:3001/app')
+  expect(signOut).toHaveBeenCalledWith({ scope: 'local' })
+  expect(response.headers.get('location')).toBe('http://localhost:3001/login?verified=1')
+  expect(response.headers.get('cache-control')).toBe('no-store')
 })
 
 it('routes a recovery token to password update without accepting an external redirect', async () => {
@@ -29,14 +34,19 @@ it('routes a recovery token to password update without accepting an external red
   expect(response.headers.get('location')).toBe('http://localhost:3001/auth/reset-password')
 })
 
-it('forwards session cookies captured during callback onto the redirect response', async () => {
+it('deduplicates cookies so verification signOut deletions override earlier session cookies', async () => {
   createClient.mockImplementationOnce(async (pendingCookies?: Array<{ name: string; value: string; options: Record<string, unknown> }>) => {
     pendingCookies?.push({ name: 'sb-test-auth', value: 'cookie-val', options: { path: '/', httpOnly: true } })
+    signOut.mockImplementationOnce(async () => {
+      pendingCookies?.push({ name: 'sb-test-auth', value: '', options: { path: '/', httpOnly: true, maxAge: 0 } })
+      return { error: null }
+    })
     return { auth: { exchangeCodeForSession, verifyOtp, signOut } }
   })
   const response = await callback(new NextRequest('http://localhost:3001/auth/callback?code=valid'))
-  expect(response.headers.get('location')).toBe('http://localhost:3001/app')
-  expect(response.headers.get('set-cookie')).toContain('sb-test-auth=cookie-val')
+  expect(response.headers.get('location')).toBe('http://localhost:3001/login?verified=1')
+  expect(response.headers.get('set-cookie')).toContain('sb-test-auth=;')
+  expect(response.headers.get('set-cookie')).not.toContain('cookie-val')
 })
 
 it('distinguishes expired, pkce, recovery, and generic confirmation callback failures', async () => {
@@ -49,7 +59,7 @@ it('distinguishes expired, pkce, recovery, and generic confirmation callback fai
 
   exchangeCodeForSession.mockResolvedValueOnce({ error: { code: 'otp_expired', message: 'expired' } })
   const recovery = await callback(new NextRequest('http://localhost:3001/auth/callback?code=abc&next=/auth/reset-password'))
-  expect(recovery.headers.get('location')).toBe('http://localhost:3001/login?error=recovery_expired')
+  expect(recovery.headers.get('location')).toBe('http://localhost:3001/forgot-password?error=recovery_expired')
 
   const missing = await callback(new NextRequest('http://localhost:3001/auth/callback'))
   expect(missing.headers.get('location')).toBe('http://localhost:3001/login?error=confirmation')
@@ -69,7 +79,7 @@ it('uses forwarded HTTPS origin headers on auth callback behind a reverse proxy'
       'x-forwarded-host': 'app.example.com',
     },
   }))
-  expect(response.headers.get('location')).toBe('https://app.example.com/app')
+  expect(response.headers.get('location')).toBe('https://app.example.com/login?verified=1')
 })
 
 it('redirects logout to public HTTPS origin (never 0.0.0.0:3001), sets no-store, and clears auth cookies', async () => {
