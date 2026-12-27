@@ -68,6 +68,57 @@ async function detectRecoverySession(client: NonNullable<Awaited<ReturnType<type
   }
 }
 
+async function clearVerificationCookies(
+  request: NextRequest,
+  client: NonNullable<Awaited<ReturnType<typeof createClient>>>,
+  pendingCookies: PendingCookie[],
+  baseUrl: URL,
+): Promise<boolean> {
+  let signOutOk = true
+  if (typeof client.auth.signOut === 'function') {
+    try {
+      const result = await client.auth.signOut({ scope: 'local' })
+      if (result?.error) signOutOk = false
+    } catch {
+      signOutOk = false
+    }
+  }
+  // Never emit any non-empty auth/session cookie after email verification.
+  const secured = baseUrl.protocol === 'https:'
+  const clearedNames = new Set<string>()
+  for (let i = 0; i < pendingCookies.length; i += 1) {
+    const cookie = pendingCookies[i]
+    if (cookie.value !== '') {
+      clearedNames.add(cookie.name)
+      pendingCookies[i] = {
+        name: cookie.name,
+        value: '',
+        options: {
+          ...cookie.options,
+          path: cookie.options.path ?? '/',
+          maxAge: 0,
+          expires: new Date(0),
+        },
+      }
+    }
+  }
+  for (const existing of request.cookies.getAll()) {
+    if (
+      existing.name.startsWith('sb-')
+      && existing.name.includes('auth-token')
+      && !clearedNames.has(existing.name)
+    ) {
+      pendingCookies.push({
+        name: existing.name,
+        value: '',
+        options: { path: '/', sameSite: 'lax', secure: secured, maxAge: 0, expires: new Date(0) },
+      })
+    }
+  }
+  pendingCookies.push(recoveryCookie('', baseUrl))
+  return signOutOk
+}
+
 export async function GET(request: NextRequest) {
   const pendingCookies: PendingCookie[] = []
   const client = await createClient(pendingCookies)
@@ -98,11 +149,11 @@ export async function GET(request: NextRequest) {
         return redirectWithCookies(new URL('/auth/reset-password', baseUrl), pendingCookies)
       }
       // Require explicit sign-in after email verification instead of auto-entering /app.
-      if (typeof client.auth.signOut === 'function') {
-        await client.auth.signOut({ scope: 'local' }).catch(() => undefined)
-      }
-      pendingCookies.push(recoveryCookie('', baseUrl))
-      return redirectWithCookies(new URL('/login?verified=1', baseUrl), pendingCookies)
+      const cleared = await clearVerificationCookies(request, client, pendingCookies, baseUrl)
+      return redirectWithCookies(
+        new URL(cleared ? '/login?verified=1' : '/login?error=confirmation', baseUrl),
+        pendingCookies,
+      )
     }
     const reason = classifyCallbackError(error, { isRecovery, queryErrorCode })
     const target = isRecovery ? `/forgot-password?error=${reason}` : `/login?error=${reason}`
@@ -117,11 +168,11 @@ export async function GET(request: NextRequest) {
         return redirectWithCookies(new URL('/auth/reset-password', baseUrl), pendingCookies)
       }
       // Require explicit sign-in after email verification instead of auto-entering /app.
-      if (typeof client.auth.signOut === 'function') {
-        await client.auth.signOut({ scope: 'local' }).catch(() => undefined)
-      }
-      pendingCookies.push(recoveryCookie('', baseUrl))
-      return redirectWithCookies(new URL('/login?verified=1', baseUrl), pendingCookies)
+      const cleared = await clearVerificationCookies(request, client, pendingCookies, baseUrl)
+      return redirectWithCookies(
+        new URL(cleared ? '/login?verified=1' : '/login?error=confirmation', baseUrl),
+        pendingCookies,
+      )
     }
     const reason = classifyCallbackError(error, { isRecovery, queryErrorCode })
     const target = isRecovery ? `/forgot-password?error=${reason}` : `/login?error=${reason}`

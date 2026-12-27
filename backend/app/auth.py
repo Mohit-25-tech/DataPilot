@@ -1,5 +1,7 @@
 """Verify bearer tokens with Supabase Auth independently of the frontend."""
 
+import base64
+import json
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -13,6 +15,31 @@ from app.core.config import settings
 class AuthUser:
     id: UUID
     email: str
+
+
+def _is_recovery_jwt(token: str) -> bool:
+    """Inspect Supabase JWT amr ONLY after upstream /auth/v1/user verification."""
+    parts = token.split(".")
+    if len(parts) != 3:
+        return False
+    payload_segment = parts[1]
+    padded = payload_segment + "=" * (-len(payload_segment) % 4)
+    try:
+        decoded = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
+    except (ValueError, UnicodeDecodeError):
+        return False
+    amr = decoded.get("amr") if isinstance(decoded, dict) else None
+    if not isinstance(amr, list):
+        return False
+    for entry in amr:
+        if isinstance(entry, str) and entry.lower() == "recovery":
+            return True
+        if (
+            isinstance(entry, dict)
+            and str(entry.get("method", "")).lower() == "recovery"
+        ):
+            return True
+    return False
 
 
 async def require_user(request: Request) -> AuthUser:
@@ -45,8 +72,11 @@ async def require_user(request: Request) -> AuthUser:
             and payload.get("email_confirmed_at") is None
         ):
             raise HTTPException(status_code=401, detail="Email verification required")
-        if "email_confirmed_at" in payload and payload.get("email_confirmed_at") is None:
-            raise HTTPException(status_code=401, detail="Email verification required")
+        if _is_recovery_jwt(token):
+            raise HTTPException(
+                status_code=403,
+                detail="Complete password reset before accessing the workspace.",
+            )
         return AuthUser(id=UUID(payload["id"]), email=payload.get("email") or "")
     except (httpx.TimeoutException, httpx.TransportError) as exc:
         raise HTTPException(

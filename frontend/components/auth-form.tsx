@@ -52,6 +52,7 @@ export function AuthForm({ mode }: { mode: Mode }) {
   const [confirmPassword, setConfirmPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [busy, setBusy] = useState(false)
+  const [resetNeedsLogout, setResetNeedsLogout] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
 
@@ -85,6 +86,45 @@ export function AuthForm({ mode }: { mode: Mode }) {
   }, [mode])
 
   const copy = AUTH_COPY[mode]
+
+  async function clearRecoveryAndRedirect() {
+    let logoutOk = false
+    try {
+      const logoutResponse = await fetch('/auth/logout', {
+        method: 'POST',
+        credentials: 'same-origin',
+        redirect: 'manual',
+      })
+      logoutOk = logoutResponse.type === 'opaqueredirect' || logoutResponse.ok
+    } catch {
+      logoutOk = false
+    }
+    if (!logoutOk) {
+      setResetNeedsLogout(true)
+      setMessage('')
+      setError(
+        'Your password was updated, but the recovery session could not be cleared yet. Click "Clear session & sign in" below to finish.',
+      )
+      return
+    }
+    setResetNeedsLogout(false)
+    sessionStorage.removeItem(SESSION_KEY)
+    localStorage.removeItem(ACTIVE_CONN_KEY)
+    localStorage.removeItem(LAST_USER_KEY)
+    setMessage('Password updated successfully. Redirecting to sign in…')
+    window.location.replace('/login?reset=1')
+  }
+
+  async function retryResetLogout() {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await clearRecoveryAndRedirect()
+    } finally {
+      setBusy(false)
+    }
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -138,21 +178,7 @@ export function AuthForm({ mode }: { mode: Mode }) {
         if (error) throw error
         setPassword('')
         setConfirmPassword('')
-        const logoutResponse = await fetch('/auth/logout', {
-          method: 'POST',
-          credentials: 'same-origin',
-          redirect: 'manual',
-        })
-        if (logoutResponse.type !== 'opaqueredirect' && !logoutResponse.ok) {
-          setMessage('Password updated. Please sign in again after closing this tab.')
-          setError('Could not clear the recovery session automatically. Sign out or retry below.')
-          return
-        }
-        sessionStorage.removeItem(SESSION_KEY)
-        localStorage.removeItem(ACTIVE_CONN_KEY)
-        localStorage.removeItem(LAST_USER_KEY)
-        setMessage('Password updated successfully. Redirecting to sign in…')
-        window.location.replace('/login?reset=1')
+        await clearRecoveryAndRedirect()
       }
     } catch (failure) {
       const errCode =
@@ -196,6 +222,31 @@ export function AuthForm({ mode }: { mode: Mode }) {
             <p className="text-sm leading-relaxed text-muted-foreground">{copy.subtitle}</p>
           </div>
 
+          {resetNeedsLogout ? (
+            <div className="mt-7 space-y-4">
+              {error && (
+                <p
+                  role="alert"
+                  className="rounded-md border border-destructive/35 bg-destructive/10 px-3 py-2.5 text-xs leading-relaxed text-destructive"
+                >
+                  {error}
+                </p>
+              )}
+              <Button type="button" disabled={busy} onClick={retryResetLogout} className="h-10 w-full">
+                {busy ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                    Clearing session…
+                  </>
+                ) : (
+                  <>
+                    Clear session &amp; sign in
+                    <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                  </>
+                )}
+              </Button>
+            </div>
+          ) : (
           <form onSubmit={submit} className="mt-7 space-y-4">
             {mode !== 'reset' && (
               <div className="space-y-1.5">
@@ -302,9 +353,12 @@ export function AuthForm({ mode }: { mode: Mode }) {
               )}
             </Button>
           </form>
+          )}
 
           <div className="mt-6 border-t border-border pt-5 text-center text-xs text-muted-foreground">
-            {mode === 'reset' && message ? (
+            {mode === 'reset' && resetNeedsLogout ? (
+              <p>Your workspace stays locked until the recovery session is cleared.</p>
+            ) : mode === 'reset' && message ? (
               <Link href="/login?reset=1" className="font-medium text-primary hover:underline">
                 Go to sign in
               </Link>

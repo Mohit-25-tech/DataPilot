@@ -220,4 +220,27 @@ describe('Phase 15F Authentication Finalization', () => {
     expect(sessionStorage.getItem(SESSION_KEY)).not.toBe('session-a')
     expect(localStorage.getItem(ACTIVE_CONN_KEY)).not.toBe('11111111-1111-1111-1111-111111111111')
   })
+
+  it('never leaves active session cookies or redirects to verified=1 when verification signOut fails', async () => {
+    mocks.createClient.mockImplementationOnce(async (pendingCookies?: Array<{ name: string; value: string; options: Record<string, unknown> }>) => {
+      pendingCookies?.push({ name: 'sb-proj-auth-token', value: 'active-jwt', options: { path: '/', httpOnly: true } })
+      return {
+        auth: {
+          exchangeCodeForSession: mocks.exchangeCodeForSession,
+          verifyOtp: mocks.verifyOtp,
+          getClaims: mocks.getClaims,
+          signOut: vi.fn().mockResolvedValueOnce({ error: { message: 'signout failed' } }),
+        },
+      }
+    })
+    const res = await callback(new NextRequest('https://datapilot-ai.duckdns.org/auth/callback?token_hash=tok-2&type=signup', {
+      headers: { cookie: 'sb-proj-auth-token.0=stale-val' },
+    }))
+    expect(res.headers.get('location')).toBe('https://datapilot-ai.duckdns.org/login?error=confirmation')
+    const setCookie = res.headers.get('set-cookie') || ''
+    expect(setCookie).not.toContain('active-jwt')
+    expect(setCookie).not.toContain('stale-val')
+    expect(setCookie).toContain('sb-proj-auth-token=;')
+    expect(setCookie).toContain('sb-proj-auth-token.0=;')
+  })
 })
