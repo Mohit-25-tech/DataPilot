@@ -1,7 +1,7 @@
 # DataPilot — AWS Production Deployment Guide (Phase 14 — Complete)
 
 > **Production status (LIVE):** Deployed at **<https://datapilot-ai.duckdns.org>** in **`ap-south-1` (Mumbai)**.
-> **Active deployed image tag:** `d05b257cad1143656143288402287517b811f90e` (PR #27 merged).
+> **Active deployed image tag:** `865b6718f503642843da3bedb2db8224261134c8` (PR #36 merged; Phase 15 complete).
 > **Closure report & Phase 15 backlog:** [`docs/phase-14-production-closure.md`](phase-14-production-closure.md).
 
 This guide covers deploying and operating DataPilot cost-consciously on AWS **Mumbai (`ap-south-1`)** using a single EC2 `t3.small` instance, Amazon ECR, Docker Compose, Caddy (automatic HTTPS), GitHub Actions with AWS OIDC, CloudWatch monitoring, Langfuse, and existing Supabase services.
